@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "shell": {
+      "type": "stdio",
+      "command": "uv",
+      "args": [
+        "run",
+        "--quiet",
+        "--script",
+        "scripts/shell_mcp/server.py"
+      ]
+    }
+  }
+}
