@@ -1,0 +1,2 @@
+config SHIELD_C2208_100T
+	def_bool $(shields_list_contains,c2208_100t)

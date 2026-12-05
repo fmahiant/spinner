@@ -60,3 +60,58 @@ properties:
       must be an output of the timer used for SV-PWM.
 
       Definitions available at dts-bindings/adc/stm32fxxx.h files.
+
+  vbus-channel:
+    type: int
+    description: |
+      Optional ADC channel connected to the DC bus voltage divider. When set,
+      the bus voltage is converted after the two phase currents in the same
+      injected sequence (its pin must be part of pinctrl-0).
+
+  vbus-scale-mv:
+    type: int
+    description: |
+      Bus voltage (mV) corresponding to the ADC full scale, i.e.
+      Vref * divider ratio. Required if vbus-channel is set.
+
+  vbus-tsample:
+    type: int
+    default: 48
+    description: |
+      ADC sampling time in cycles for the bus voltage channel (same rounding
+      rules as adc-tsample). Bus dividers have a high source impedance and
+      need a longer sampling time than the shunt amplifiers.
+
+  full-scale-current-ma:
+    type: int
+    description: |
+      Current (mA) corresponding to a normalized current of 1.0 as reported
+      by currsmp_get_currents(), i.e. the full ADC span:
+      Vref / (R_shunt * amplification_gain). A property of the power stage
+      (shunts, amplifiers) and the ADC reference. Needed to convert
+      normalized currents to amperes (motor model based gains, observers).
+
+  aux-channel:
+    type: int
+    description: |
+      Optional ADC channel converted in the same injected sequence as the
+      currents, after the bus voltage (its pin must be part of pinctrl-0).
+      Read with currsmp_get_aux(), e.g. by an analog angle sensor feedback.
+
+  aux-adc:
+    type: phandle
+    description: |
+      Optional ADC converting aux-channel instead of the current sampling
+      ADC, when the sensor pin has no channel on that ADC (or all its pins
+      are taken). The channel is converted alone and continuously (free
+      running): every read gets a sample at most one conversion old. The
+      ADC must share the common instance (clock) with the current sampling
+      ADC (e.g. adc2 with adc1 on STM32G4) and stay disabled in devicetree
+      (not used by the Zephyr ADC driver).
+
+  aux-tsample:
+    type: int
+    default: 48
+    description: |
+      ADC sampling time in cycles for the auxiliary channel (same rounding
+      rules as adc-tsample).

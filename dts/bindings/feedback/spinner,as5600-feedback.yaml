@@ -1,0 +1,101 @@
+# SPDX-License-Identifier: Apache-2.0
+
+description: |
+  Feedback from an AS5600 12-bit magnetic angle sensor (I2C), mounted on the
+  motor shaft.
+
+  The sensor is read over I2C by a dedicated thread at sample-rate-hz. On
+  every regulation cycle a tracking PLL extrapolates the mechanical angle
+  between samples (compensating the sample age and latency-us) and provides
+  the electrical angle and speed.
+
+  The electrical offset and the counting direction are found once per boot
+  by an alignment (the sensor is absolute within a turn, so it stays valid
+  across stop/start): the current vector is held at 0 deg electrical, then
+  turned by one electrical turn and held again (align-ms in total). The
+  rotor rest positions (mean angle over the second half of each step, so a
+  swinging rotor is fine) give the direction, the offset, and a check of the
+  pole pairs: the rotor must travel 1 / pole-pairs turn within 10 %. A
+  mismatch (wrong pole pairs, rotor blocked, no current) stops in the
+  "align-failed" state. The alignment needs current: set a torque reference
+  before "cloop start", or use speed mode (startup current).
+
+  The sensor itself is described by its own node on the I2C bus (compatible
+  "ams,as5600"); this driver talks to it directly, so the Zephyr AS5600
+  sensor driver (CONFIG_AMS_AS5600) must not be enabled at the same time.
+
+      &arduino_i2c {
+        clock-frequency = <I2C_BITRATE_FAST>;
+
+        as5600: as5600@36 {
+          compatible = "ams,as5600";
+          reg = <0x36>;
+        };
+      };
+
+      / {
+        feedback: feedback {
+          compatible = "spinner,as5600-feedback";
+          motor = <&motor>;
+          sensor = <&as5600>;
+        };
+      };
+
+compatible: "spinner,as5600-feedback"
+
+include: base.yaml
+
+properties:
+  motor:
+    type: phandle
+    required: true
+    description: Motor node ("spinner,motor"), for pole-pairs.
+
+  sensor:
+    type: phandle
+    required: true
+    description: AS5600 node ("ams,as5600") on an I2C bus.
+
+  sample-rate-hz:
+    type: int
+    default: 1000
+    description: |
+      Sensor read rate (Hz). A 2-byte read takes ~70 us at 400 kHz I2C.
+
+  slow-filter:
+    type: int
+    default: 2
+    enum: [2, 4, 8, 16]
+    description: |
+      AS5600 slow filter (CONF.SF), i.e. averaging factor. Larger is less
+      noisy but slower: step response settling 0.286 / 0.552 / 1.1 / 2.2 ms
+      for 2x / 4x / 8x / 16x (datasheet). The sensor default (16x) adds too
+      much lag for commutation.
+
+  fast-filter-threshold:
+    type: int
+    default: 0
+    description: |
+      AS5600 fast filter threshold (CONF.FTH register value, 0..7). 0 means
+      slow filter only.
+
+  latency-us:
+    type: int
+    default: 0
+    description: |
+      Sensor delay (us) added to the sample age when extrapolating, e.g.
+      filter lag. Tune by running at a constant speed in both directions:
+      the same |i_q| for the same |speed| means the angle is not lagging.
+
+  pll-bandwidth:
+    type: int
+    default: 300
+    description: |
+      Tracking PLL natural frequency (rad/s), damping 0.707. Keep it well
+      below 2 * pi * sample-rate-hz / 10.
+
+  align-ms:
+    type: int
+    default: 500
+    description: |
+      Total alignment time (ms), split between the 0 deg and 90 deg steps.

@@ -1,0 +1,61 @@
+# SPDX-License-Identifier: Apache-2.0
+
+description: |
+  Motor description: the machine itself, not its driver IC nor its control
+  tuning.
+
+  Only physical properties of the motor belong here. Controller gains,
+  observer/PLL bandwidths or startup timings are tuning choices and live in
+  the feedback/control nodes or in Kconfig.
+
+  Spinner works internally in electrical units (angle, speed). The motor node
+  provides what is needed to convert to mechanical units (pole pairs) and,
+  when known, the electrical model used to compute current loop gains and by
+  model based estimators (e.g. sensorless observer). Feedback nodes refer to
+  it with a "motor" phandle; it is expected to be labeled "motor":
+
+      motor: motor {
+        compatible = "spinner,motor";
+        pole-pairs = <7>;
+        phase-resistance-mohm = <5292>;
+        phase-inductance-uh = <1058>;
+        flux-linkage-uwb = <5529>;
+      };
+
+  A motor that is plugged into a power stage is best described by its own
+  shield (boards/shields/<motor>), stacked after the power stage shield.
+
+  All electrical values are phase (star equivalent) values.
+
+compatible: "spinner,motor"
+
+include: base.yaml
+
+properties:
+  pole-pairs:
+    type: int
+    required: true
+    description: |
+      Number of pole pairs: electrical speed = pole-pairs * mechanical
+      speed.
+
+  phase-resistance-mohm:
+    type: int
+    description: |
+      Phase resistance (mOhm), i.e. half the line-to-line resistance.
+
+  phase-inductance-uh:
+    type: int
+    description: |
+      Phase (synchronous) inductance (uH), i.e. half the line-to-line
+      inductance for a surface PM motor.
+
+  flux-linkage-uwb:
+    type: int
+    description: |
+      Permanent magnet flux linkage (uWb), i.e. phase peak back-EMF divided
+      by electrical speed (rad/s). From a B-EMF constant Ke given in Vrms
+      (line-to-line) per krpm and pole pairs p:
+      lambda = Ke * sqrt(2/3) / (1000 * 2 * pi / 60 * p).
+      From a Kv rating (rpm/V, line-to-line peak):
+      lambda = 60 / (sqrt(3) * 2 * pi * Kv * p).

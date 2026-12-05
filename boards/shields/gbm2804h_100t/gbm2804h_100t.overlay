@@ -1,0 +1,36 @@
+/*
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * iPower GBM2804H-100T gimbal motor (P-NUCLEO-IHM03 kit motor).
+ *
+ * The motor has no Hall sensors nor encoder: the feedback node of the board
+ * / power stage is replaced by the sensorless flux observer. List this
+ * shield after the power stage shield, e.g.:
+ *
+ *   west build -b nucleo_g431rb spinner -- "-DSHIELD=ihm16m1 gbm2804h_100t"
+ *
+ * Values from ST MC SDK 6.4.2 Workbench (GBM2804H-100T.json):
+ * Rs = 5.292 Ohm, Ls = 1.058 mH, Ke = 4.964 Vrms/krpm, 7 pole pairs
+ * -> lambda = 4.964 * sqrt(2/3) / (1000 * 2pi/60 * 7) = 5.529 mWb.
+ * Rated: 14.8 V, 2180 rpm.
+ */
+
+/delete-node/ &feedback;
+
+/ {
+	motor: motor {
+		compatible = "spinner,motor";
+		pole-pairs = <7>;
+		phase-resistance-mohm = <5292>;
+		phase-inductance-uh = <1058>;
+		flux-linkage-uwb = <5529>;
+	};
+
+	feedback: feedback {
+		compatible = "spinner,flux-observer";
+		motor = <&motor>;
+
+		/* MCSDK profiler: max startup speed 582 rpm -> ~68 Hz el. */
+		ramp-speed-dhz = <500>;
+	};
+};

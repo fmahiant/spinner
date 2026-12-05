@@ -148,8 +148,14 @@ static float halls_stm32_get_eangle(const struct device *dev)
 static float halls_stm32_get_speed(const struct device *dev)
 {
 	struct halls_stm32_data *data = dev->data;
+	int32_t raw_speed = data->raw_speed;
 
-	return (float)(data->tfreq / data->raw_speed / 6UL);
+	/* no hall transition captured yet (e.g. standstill) */
+	if (raw_speed == 0) {
+		return 0.0f;
+	}
+
+	return (float)(data->tfreq / raw_speed / 6UL);
 }
 
 static const struct feedback_driver_api halls_stm32_driver_api = {

@@ -32,6 +32,16 @@ struct currsmp_shunt_stm32_config {
 	uint32_t adc_ch_b;
 	uint32_t adc_ch_c;
 	uint32_t adc_trigger;
+	bool has_vbus;
+	uint32_t adc_ch_vbus;
+	uint16_t vbus_tsample;
+	float vbus_scale;
+	bool has_aux;
+	uint32_t adc_ch_aux;
+	uint16_t aux_tsample;
+	/* ADC converting the auxiliary input on its own (NULL: injected) */
+	ADC_TypeDef *aux_adc;
+	struct stm32_pclken aux_pclken;
 	const struct pinctrl_dev_config *pcfg;
 };
 
@@ -59,36 +69,176 @@ ISR_DIRECT_DECLARE(adc_irq)
 	return 0;
 }
 
+/** Injected ranks after the two current ranks: bus voltage, auxiliary. */
+#define N_EXTRA_MAX 2U
+
+/** Rank (LL_ADC_INJ_RANK_x) of the auxiliary input: after bus voltage. */
+#define AUX_RANK(config)                                                       \
+	((config)->has_vbus ? LL_ADC_INJ_RANK_4 : LL_ADC_INJ_RANK_3)
+
+static uint32_t adc_jsqr_ch(uint32_t channel)
+{
+	uint32_t ch = __LL_ADC_CHANNEL_TO_DECIMAL_NB(channel);
+
+#ifdef CONFIG_SOC_SERIES_STM32F3X
+	/* F3X ADC uses channels 1..18, indexed from 0..17 */
+	ch--;
+#endif
+
+	return ch & ADC_INJ_RANK_ID_JSQR_MASK;
+}
+
 /**
- * Compute the ADC injected sequence register (JSQR) for the given 2 channels.
+ * Compute the ADC injected sequence register (JSQR) for the given 2 current
+ * channels, plus optional extra channels (bus voltage, auxiliary input).
+ *
+ * Extra channels go last so they do not delay the current samples.
  *
  * @param[in] trigger ADC trigger.
  * @param[in] rank1_ch Rank 1 channel.
  * @param[in] rank2_ch Rank 2 channel.
+ * @param[in] extra Extra channels (ranks 3, 4).
+ * @param[in] n_extra Number of extra channels (0..2).
  *
  * @return Computed JSQR register value.
  */
 static uint32_t adc_calc_jsqr(uint32_t trigger, uint32_t rank1_ch,
-			      uint32_t rank2_ch)
+			      uint32_t rank2_ch, const uint32_t *extra,
+			      uint8_t n_extra)
 {
+	static const uint32_t extra_pos[N_EXTRA_MAX] = {
+		ADC_INJ_RANK_3_JSQR_BITOFFSET_POS,
+		ADC_INJ_RANK_4_JSQR_BITOFFSET_POS,
+	};
 	uint32_t jsqr;
 
-	uint8_t ch1 = __LL_ADC_CHANNEL_TO_DECIMAL_NB(rank1_ch);
-	uint8_t ch2 = __LL_ADC_CHANNEL_TO_DECIMAL_NB(rank2_ch);
+	jsqr = (adc_jsqr_ch(rank1_ch) << ADC_INJ_RANK_1_JSQR_BITOFFSET_POS) |
+	       (adc_jsqr_ch(rank2_ch) << ADC_INJ_RANK_2_JSQR_BITOFFSET_POS) |
+	       LL_ADC_INJ_TRIG_EXT_RISING | trigger;
 
-#ifdef CONFIG_SOC_SERIES_STM32F3X
-	/* F3X ADC uses channels 1..18, indexed from 0..17 */
-	ch1--;
-	ch2--;
+	for (uint8_t i = 0U; i < n_extra; i++) {
+		jsqr |= adc_jsqr_ch(extra[i]) << extra_pos[i];
+	}
+
+	/* JL: number of conversions - 1 */
+	return jsqr | (1U + n_extra);
+}
+
+/**
+ * @brief Power up, calibrate and enable an ADC.
+ *
+ * @param[in] adc ADC instance.
+ * @param[in] pclken ADC clock.
+ *
+ * @return 0 on success, negative errno otherwise.
+ */
+static int adc_power_up(ADC_TypeDef *adc, const struct stm32_pclken *pclken)
+{
+	uint32_t adc_clk;
+	int ret;
+
+	/* enable internal ADC regulator */
+#if defined(CONFIG_SOC_SERIES_STM32G4X)
+	LL_ADC_DisableDeepPowerDown(adc);
 #endif
+	LL_ADC_EnableInternalRegulator(adc);
+	k_busy_wait(LL_ADC_DELAY_INTERNAL_REGUL_STAB_US);
+	if (!LL_ADC_IsInternalRegulatorEnabled(adc)) {
+		LOG_ERR("ADC internal regulator not enabled within expected "
+			"time");
+		return -EIO;
+	}
 
-	jsqr = ((ch1 & ADC_INJ_RANK_ID_JSQR_MASK)
-		<< ADC_INJ_RANK_1_JSQR_BITOFFSET_POS) |
-	       ((ch2 & ADC_INJ_RANK_ID_JSQR_MASK)
-		<< ADC_INJ_RANK_2_JSQR_BITOFFSET_POS) |
-	       LL_ADC_INJ_TRIG_EXT_RISING | trigger | 1U;
+	/* calibrate ADC */
+	LL_ADC_StartCalibration(adc, LL_ADC_SINGLE_ENDED);
+	while (LL_ADC_IsCalibrationOnGoing(adc))
+		;
 
-	return jsqr;
+	/* wait to enable ADC after calibration */
+	ret = stm32_adc_clk_get(adc, pclken, &adc_clk);
+	if (ret < 0) {
+		return ret;
+	}
+
+	k_busy_wait(MAX(1U, (uint32_t)((1.0e6f / (float)adc_clk) *
+				       LL_ADC_DELAY_CALIB_ENABLE_ADC_CYCLES)));
+
+	/* enable ADC */
+	LL_ADC_Enable(adc);
+	while (LL_ADC_IsActiveFlag_ADRDY(adc) != 1U)
+		;
+
+	return 0;
+}
+
+/**
+ * @brief Configure the auxiliary ADC: the auxiliary channel alone, converted
+ * continuously (free running), so its data register always holds a sample
+ * at most one conversion old (~1.5 us). Needs the common ADC instance to be
+ * configured already.
+ *
+ * @param[in] dev Current sampling device.
+ *
+ * @return 0 on success, negative errno otherwise.
+ */
+static int aux_adc_configure(const struct device *dev)
+{
+	const struct currsmp_shunt_stm32_config *config = dev->config;
+	ADC_TypeDef *adc = config->aux_adc;
+	const struct device *clk;
+	LL_ADC_InitTypeDef adc_init;
+	LL_ADC_REG_InitTypeDef adc_rinit;
+	uint32_t smp;
+	int ret;
+
+	clk = DEVICE_DT_GET(STM32_CLOCK_CONTROL_NODE);
+	ret = clock_control_on(clk,
+			       (clock_control_subsys_t *)&config->aux_pclken);
+	if (ret < 0) {
+		LOG_ERR("Could not turn on auxiliary ADC clock (%d)", ret);
+		return ret;
+	}
+
+	LL_ADC_StructInit(&adc_init);
+	ret = stm32_adc_res_get(config->adc_resolution, &adc_init.Resolution);
+	if (ret < 0) {
+		return ret;
+	}
+
+	if (LL_ADC_Init(adc, &adc_init) != SUCCESS) {
+		LOG_ERR("Could not initialize auxiliary ADC");
+		return -EIO;
+	}
+
+	LL_ADC_REG_StructInit(&adc_rinit);
+	adc_rinit.TriggerSource = LL_ADC_REG_TRIG_SOFTWARE;
+	adc_rinit.SequencerLength = LL_ADC_REG_SEQ_SCAN_DISABLE;
+	adc_rinit.ContinuousMode = LL_ADC_REG_CONV_CONTINUOUS;
+	adc_rinit.Overrun = LL_ADC_REG_OVR_DATA_OVERWRITTEN;
+	if (LL_ADC_REG_Init(adc, &adc_rinit) != SUCCESS) {
+		LOG_ERR("Could not initialize auxiliary ADC regular group");
+		return -EIO;
+	}
+
+	LL_ADC_REG_SetSequencerRanks(adc, LL_ADC_REG_RANK_1,
+				     config->adc_ch_aux);
+
+	ret = stm32_adc_smp_get(config->aux_tsample, &smp);
+	if (ret < 0) {
+		LOG_ERR("Unsupported ADC auxiliary sampling time");
+		return ret;
+	}
+
+	LL_ADC_SetChannelSamplingTime(adc, config->adc_ch_aux, smp);
+
+	ret = adc_power_up(adc, &config->aux_pclken);
+	if (ret < 0) {
+		return ret;
+	}
+
+	LL_ADC_REG_StartConversion(adc);
+
+	return 0;
 }
 
 /**
@@ -109,7 +259,6 @@ static int adc_configure(const struct device *dev)
 	LL_ADC_InitTypeDef adc_init;
 	LL_ADC_REG_InitTypeDef adc_rinit;
 	LL_ADC_INJ_InitTypeDef adc_jinit;
-	uint32_t adc_clk;
 
 	/* enable ADC clock */
 	clk = DEVICE_DT_GET(STM32_CLOCK_CONTROL_NODE);
@@ -174,36 +323,39 @@ static int adc_configure(const struct device *dev)
 	LL_ADC_SetChannelSamplingTime(config->adc, config->adc_ch_b, smp);
 	LL_ADC_SetChannelSamplingTime(config->adc, config->adc_ch_c, smp);
 
-	/* enable internal ADC regulator */
-#if defined(CONFIG_SOC_SERIES_STM32G4X)
-	LL_ADC_DisableDeepPowerDown(config->adc);
-#endif
-	LL_ADC_EnableInternalRegulator(config->adc);
-	k_busy_wait(LL_ADC_DELAY_INTERNAL_REGUL_STAB_US);
-	if (!LL_ADC_IsInternalRegulatorEnabled(config->adc)) {
-		LOG_ERR("ADC internal regulator not enabled within expected "
-			"time");
-		return -EIO;
+	if (config->has_vbus) {
+		ret = stm32_adc_smp_get(config->vbus_tsample, &smp);
+		if (ret < 0) {
+			LOG_ERR("Unsupported ADC bus voltage sampling time");
+			return ret;
+		}
+
+		LL_ADC_SetChannelSamplingTime(config->adc, config->adc_ch_vbus,
+					      smp);
 	}
 
-	/* calibrate ADC */
-	LL_ADC_StartCalibration(config->adc, LL_ADC_SINGLE_ENDED);
-	while (LL_ADC_IsCalibrationOnGoing(config->adc))
-		;
+	if (config->has_aux && (config->aux_adc == NULL)) {
+		ret = stm32_adc_smp_get(config->aux_tsample, &smp);
+		if (ret < 0) {
+			LOG_ERR("Unsupported ADC auxiliary sampling time");
+			return ret;
+		}
 
-	/* wait to enable ADC after calibration */
-	ret = stm32_adc_clk_get(config->adc, &config->pclken, &adc_clk);
+		LL_ADC_SetChannelSamplingTime(config->adc, config->adc_ch_aux,
+					      smp);
+	}
+
+	ret = adc_power_up(config->adc, &config->pclken);
 	if (ret < 0) {
 		return ret;
 	}
 
-	k_busy_wait(MAX(1U, (uint32_t)((1.0e6f / (float)adc_clk) *
-				       LL_ADC_DELAY_CALIB_ENABLE_ADC_CYCLES)));
-
-	/* enable ADC */
-	LL_ADC_Enable(config->adc);
-	while (LL_ADC_IsActiveFlag_ADRDY(config->adc) != 1U)
-		;
+	if (config->has_aux && (config->aux_adc != NULL)) {
+		ret = aux_adc_configure(dev);
+		if (ret < 0) {
+			return ret;
+		}
+	}
 
 	/* configure ADC IRQ */
 	LL_ADC_EnableIT_JEOS(config->adc);
@@ -312,6 +464,37 @@ static void currsmp_shunt_stm32_get_currents(const struct device *dev,
 	curr->i_c = (float)i_c / (2U << (config->adc_resolution - 1U));
 }
 
+static float currsmp_shunt_stm32_get_vbus(const struct device *dev)
+{
+	const struct currsmp_shunt_stm32_config *config = dev->config;
+
+	if (!config->has_vbus) {
+		return 0.0f;
+	}
+
+	return (float)LL_ADC_INJ_ReadConversionData32(config->adc,
+						      LL_ADC_INJ_RANK_3) *
+	       config->vbus_scale;
+}
+
+static float currsmp_shunt_stm32_get_aux(const struct device *dev)
+{
+	const struct currsmp_shunt_stm32_config *config = dev->config;
+
+	if (!config->has_aux) {
+		return -1.0f;
+	}
+
+	if (config->aux_adc != NULL) {
+		return (float)LL_ADC_REG_ReadConversionData32(config->aux_adc) /
+		       (float)(1U << config->adc_resolution);
+	}
+
+	return (float)LL_ADC_INJ_ReadConversionData32(config->adc,
+						      AUX_RANK(config)) /
+	       (float)(1U << config->adc_resolution);
+}
+
 static void currsmp_shunt_stm32_set_sector(const struct device *dev,
 					   uint8_t sector)
 {
@@ -392,6 +575,8 @@ static void currsmp_shunt_stm32_resume(const struct device *dev)
 static const struct currsmp_driver_api currsmp_shunt_stm32_driver_api = {
 	.configure = currsmp_shunt_stm32_configure,
 	.get_currents = currsmp_shunt_stm32_get_currents,
+	.get_vbus = currsmp_shunt_stm32_get_vbus,
+	.get_aux = currsmp_shunt_stm32_get_aux,
 	.set_sector = currsmp_shunt_stm32_set_sector,
 	.get_smp_time = currsmp_shunt_stm32_get_smp_time,
 	.start = currsmp_shunt_stm32_start,
@@ -408,6 +593,8 @@ static int currsmp_shunt_stm32_init(const struct device *dev)
 {
 	const struct currsmp_shunt_stm32_config *config = dev->config;
 	struct currsmp_shunt_stm32_data *data = dev->data;
+	uint32_t extra[N_EXTRA_MAX];
+	uint8_t n_extra = 0U;
 
 	int ret;
 
@@ -425,17 +612,35 @@ static int currsmp_shunt_stm32_init(const struct device *dev)
 	}
 
 	/* pre-compute ADC injected sequences */
+	if (config->has_vbus) {
+		extra[n_extra++] = config->adc_ch_vbus;
+	}
+	if (config->has_aux && (config->aux_adc == NULL)) {
+		extra[n_extra++] = config->adc_ch_aux;
+	}
+
 	data->jsqr[0] = adc_calc_jsqr(config->adc_trigger, config->adc_ch_b,
-				      config->adc_ch_c);
+				      config->adc_ch_c, extra, n_extra);
 	data->jsqr[1] = adc_calc_jsqr(config->adc_trigger, config->adc_ch_a,
-				      config->adc_ch_c);
+				      config->adc_ch_c, extra, n_extra);
 	data->jsqr[2] = adc_calc_jsqr(config->adc_trigger, config->adc_ch_b,
-				      config->adc_ch_a);
+				      config->adc_ch_a, extra, n_extra);
 
 	return 0;
 }
 
 PINCTRL_DT_INST_DEFINE(0);
+
+BUILD_ASSERT(!DT_INST_NODE_HAS_PROP(0, aux_adc) ||
+		     DT_INST_NODE_HAS_PROP(0, aux_channel),
+	     "aux-adc needs aux-channel");
+BUILD_ASSERT(!DT_INST_NODE_HAS_PROP(0, aux_adc) ||
+		     !DT_NODE_HAS_STATUS_OKAY(DT_INST_PHANDLE(0, aux_adc)),
+	     "aux-adc must stay disabled (not used by the Zephyr ADC driver)");
+
+BUILD_ASSERT(!DT_INST_NODE_HAS_PROP(0, vbus_channel) ||
+		     DT_INST_NODE_HAS_PROP(0, vbus_scale_mv),
+	     "vbus-scale-mv is required when vbus-channel is set");
 
 static const struct currsmp_shunt_stm32_config currsmp_shunt_stm32_config = {
 	.adc = (ADC_TypeDef *)DT_REG_ADDR(DT_INST_PARENT(0)),
@@ -450,6 +655,21 @@ static const struct currsmp_shunt_stm32_config currsmp_shunt_stm32_config = {
 	.adc_ch_c = __LL_ADC_DECIMAL_NB_TO_CHANNEL(
 		DT_INST_PROP_BY_IDX(0, adc_channels, 2)),
 	.adc_trigger = DT_INST_PROP(0, adc_trigger),
+	.has_vbus = DT_INST_NODE_HAS_PROP(0, vbus_channel),
+	.adc_ch_vbus = __LL_ADC_DECIMAL_NB_TO_CHANNEL(
+		DT_INST_PROP_OR(0, vbus_channel, 0)),
+	.vbus_tsample = DT_INST_PROP(0, vbus_tsample),
+	/* ADC counts -> volts */
+	.vbus_scale = DT_INST_PROP_OR(0, vbus_scale_mv, 0) * 1e-3f /
+		      (float)(1U << DT_INST_PROP(0, adc_resolution)),
+	.has_aux = DT_INST_NODE_HAS_PROP(0, aux_channel),
+	.adc_ch_aux = __LL_ADC_DECIMAL_NB_TO_CHANNEL(
+		DT_INST_PROP_OR(0, aux_channel, 0)),
+	.aux_tsample = DT_INST_PROP(0, aux_tsample),
+#if DT_INST_NODE_HAS_PROP(0, aux_adc)
+	.aux_adc = (ADC_TypeDef *)DT_REG_ADDR(DT_INST_PHANDLE(0, aux_adc)),
+	.aux_pclken = STM32_CLOCK_INFO(0, DT_INST_PHANDLE(0, aux_adc)),
+#endif
 	.pcfg = PINCTRL_DT_INST_DEV_CONFIG_GET(0),
 };
 

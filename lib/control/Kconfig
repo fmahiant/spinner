@@ -18,11 +18,45 @@ config SPINNER_CLOOP_SHELL
 	help
 	  Utility shell to test current loop.
 
+config SPINNER_CLOOP_GAINS_FROM_MOTOR
+	bool "Current PI gains from the motor model"
+	default y
+	# regulation period is derived from the SV-PWM frequency
+	depends on SPINNER_SVPWM_STM32
+	help
+	  When the "motor" node provides phase-resistance-mohm and
+	  phase-inductance-uh, and the current sampling node provides
+	  full-scale-current-ma, compute the d/q current PI gains for
+	  SPINNER_CLOOP_CURRENT_BW (pole/zero cancellation):
+	    Kp = L * wc, Ki = R * wc (wc = 2 * pi * bandwidth).
+	  The PI output is in volts and divided by the measured bus voltage,
+	  so the loop bandwidth does not change with the supply. Otherwise
+	  (or if disabled) the T_* / F_* constants below are used.
+
+config SPINNER_CLOOP_CURRENT_BW
+	int "Current loop bandwidth (Hz)"
+	default 500
+	range 10 5000
+	depends on SPINNER_CLOOP_GAINS_FROM_MOTOR
+	help
+	  Closed loop bandwidth of the current loops. Keep it well below the
+	  regulation rate (PWM frequency / 20 or less).
+
+config SPINNER_CLOOP_VBUS_NOMINAL_MV
+	int "Nominal bus voltage (mV)"
+	default 12000
+	depends on SPINNER_CLOOP_GAINS_FROM_MOTOR
+	help
+	  Bus voltage used to scale the PI output when it is not measured
+	  (current sampling without vbus-channel).
+
 config SPINNER_CLOOP_T_KP
 	int "Torque PID proportional constant"
 	default 1500
 	help
 	  Torque PID controller proportional (Kp) constant. Value is in thousands.
+	  Normalized units (full scale current -> fraction of bus voltage).
+	  Not used when gains are computed from the motor model.
 
 config SPINNER_CLOOP_T_KI
 	int "Torque PID integral constant"
@@ -41,6 +75,113 @@ config SPINNER_CLOOP_F_KI
 	default 0
 	help
 	  Flux PID controller integral (Ki) constant. Value is in thousands.
+
+menuconfig SPINNER_CLOOP_SPEED
+	bool "Speed loop"
+	default y
+	# speed loop period is derived from the SV-PWM frequency
+	depends on SPINNER_SVPWM_STM32
+	help
+	  Speed PI loop on top of the current loop (cloop_set_speed()). Speed
+	  units are those of the feedback driver (electrical Hz). Currents are
+	  normalized to the current sampling full scale.
+
+if SPINNER_CLOOP_SPEED
+
+config SPINNER_CLOOP_SPEED_DIV
+	int "Speed loop decimation"
+	default 30
+	range 1 1000
+	help
+	  Speed loop runs once every N current regulation cycles (30 at
+	  30 kHz PWM: 1 kHz).
+
+config SPINNER_CLOOP_SPEED_KP
+	int "Speed PI proportional constant"
+	default 1000
+	help
+	  Proportional gain: i_q (full scale) per electrical Hz of error.
+	  Value is in millionths.
+
+config SPINNER_CLOOP_SPEED_KI
+	int "Speed PI integral constant"
+	default 20000
+	help
+	  Integral gain: i_q (full scale) per electrical Hz of error and
+	  second. Value is in millionths.
+
+config SPINNER_CLOOP_SPEED_IQ_MAX
+	int "Speed loop i_q limit"
+	default 150
+	help
+	  Maximum |i_q| reference set by the speed loop (full scale).
+	  Value is in thousands.
+
+config SPINNER_CLOOP_SPEED_IQ_START
+	int "Speed mode startup i_q"
+	default 100
+	help
+	  i_q reference applied in speed mode while the feedback is not valid
+	  (e.g. sensorless align and open-loop ramp). Value is in thousands.
+
+config SPINNER_CLOOP_SPEED_ACC
+	int "Speed reference slew rate"
+	default 200
+	help
+	  Maximum rate of change of the speed reference (electrical Hz/s).
+
+endif # SPINNER_CLOOP_SPEED
+
+menuconfig SPINNER_CLOOP_STREAM
+	bool "Live telemetry stream (shell)"
+	default y
+	depends on SPINNER_CLOOP_SHELL
+	help
+	  "cloop stream" command: periodically prints the loop status as
+	  CSV lines prefixed with '>' (header line prefixed with '#'), for
+	  live plotting. The shell stays usable while streaming. Rate is
+	  limited by the shell transport (115200 baud: ~10 ms per line).
+
+if SPINNER_CLOOP_STREAM
+
+config SPINNER_CLOOP_STREAM_PERIOD
+	int "Default stream period (ms)"
+	default 50
+	range 10 10000
+
+endif # SPINNER_CLOOP_STREAM
+
+menuconfig SPINNER_CLOOP_CAPTURE
+	bool "Regulation capture buffer"
+	# sample period is derived from the SV-PWM frequency
+	depends on SPINNER_SVPWM_STM32
+	help
+	  Records regulation loop signals in RAM, from the regulation IRQ
+	  (every N cycles), for fast transients the shell stream cannot
+	  follow. Capture starts now or on the next start/reference change,
+	  with pre-trigger history. "cloop capture" shell commands arm it
+	  and dump it as CSV. Channels (9 x int16 per sample): i_d, i_q,
+	  i_q_ref, v_d, v_q, angle, speed, v_bus, measured angle (raw sensor,
+	  when the feedback provides it).
+
+if SPINNER_CLOOP_CAPTURE
+
+config SPINNER_CLOOP_CAPTURE_SAMPLES
+	int "Capture buffer samples"
+	default 512
+	range 16 4096
+	help
+	  Number of samples; each takes 18 bytes of RAM.
+
+config SPINNER_CLOOP_CAPTURE_PRETRIGGER
+	int "Pre-trigger samples (percent of buffer)"
+	default 10
+	range 0 90
+	help
+	  When triggered by an event (start, reference change), part of the
+	  buffer holds samples recorded before the trigger.
+
+endif # SPINNER_CLOOP_CAPTURE
 
 endif # SPINNER_CLOOP
 
