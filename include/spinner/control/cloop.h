@@ -154,6 +154,7 @@ int cloop_param_get(unsigned int idx, float *val);
  *
  * @retval 0 Success.
  * @retval -EINVAL Invalid index or value out of range.
+ * @retval -ENOTSUP Parameter not supported (e.g. by the feedback in use).
  */
 int cloop_param_set(unsigned int idx, float val);
 

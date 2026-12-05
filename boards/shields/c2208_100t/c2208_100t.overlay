@@ -46,5 +46,11 @@
 		 * 3.3 V ADC range (not the AS5600 0..100 % default)
 		 */
 		output-range-permille = <182 970>;
+		/* with 16x oversampling (aux-oversampling): speed estimate noise
+		 * 0.5 / 3.0 / 11.3 rpm rms at 300 / 1000 / 2000 rad/s; 1000
+		 * follows the low speed stick-slip well enough for the speed loop
+		 * (c2208_100t.conf)
+		 */
+		pll-bandwidth = <1000>;
 	};
 };

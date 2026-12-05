@@ -10,6 +10,7 @@
 #ifndef _SPINNER_DRIVERS_FEEDBACK_H_
 #define _SPINNER_DRIVERS_FEEDBACK_H_
 
+#include <errno.h>
 #include <stdbool.h>
 
 #include <zephyr/device.h>
@@ -41,9 +42,21 @@ struct feedback_input {
 	float v_bus;
 };
 
+/** @brief Run time tunable feedback parameters (optional). */
+enum feedback_param {
+	/** Tracking/estimator PLL natural frequency (rad/s). */
+	FEEDBACK_PARAM_PLL_BW,
+	/** Sensor delay compensated by extrapolation (us). */
+	FEEDBACK_PARAM_LATENCY_US,
+};
+
 /** @cond INTERNAL_HIDDEN */
 
 struct feedback_driver_api {
+	int (*get_param)(const struct device *dev, enum feedback_param param,
+			 float *val);
+	int (*set_param)(const struct device *dev, enum feedback_param param,
+			 float val);
 	float (*get_eangle)(const struct device *dev);
 	float (*get_speed)(const struct device *dev);
 	void (*update)(const struct device *dev,
@@ -192,6 +205,46 @@ static inline float feedback_get_measured_angle(const struct device *dev)
 	}
 
 	return api->get_measured_angle(dev);
+}
+
+/**
+ * @brief Read a tunable parameter.
+ *
+ * @retval 0 Success.
+ * @retval -ENOTSUP Not supported by this feedback.
+ */
+static inline int feedback_get_param(const struct device *dev,
+				     enum feedback_param param, float *val)
+{
+	const struct feedback_driver_api *api = dev->api;
+
+	if (api->get_param == NULL) {
+		return -ENOTSUP;
+	}
+
+	return api->get_param(dev, param, val);
+}
+
+/**
+ * @brief Change a tunable parameter at run time.
+ *
+ * @warning The regulation IRQ uses these parameters: call with it paused
+ * (see cloop), so that it never sees a half updated set.
+ *
+ * @retval 0 Success.
+ * @retval -ENOTSUP Not supported by this feedback.
+ * @retval -EINVAL Value out of range.
+ */
+static inline int feedback_set_param(const struct device *dev,
+				     enum feedback_param param, float val)
+{
+	const struct feedback_driver_api *api = dev->api;
+
+	if (api->set_param == NULL) {
+		return -ENOTSUP;
+	}
+
+	return api->set_param(dev, param, val);
 }
 
 /** @} */

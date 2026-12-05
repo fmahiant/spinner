@@ -551,6 +551,8 @@ enum {
 	PARAM_SPEED_IQ_MAX,
 	PARAM_SPEED_ACC,
 #endif
+	PARAM_FB_PLL_BW,
+	PARAM_FB_LATENCY_US,
 	PARAM_COUNT,
 };
 
@@ -569,6 +571,10 @@ static const struct cloop_param_info params[PARAM_COUNT] = {
 	[PARAM_SPEED_ACC] = {"speed_acc", "Hz_el/s",
 			     "speed reference slew rate"},
 #endif
+	[PARAM_FB_PLL_BW] = {"fb_pll_bw", "rad/s",
+			     "feedback tracking PLL natural frequency"},
+	[PARAM_FB_LATENCY_US] = {"fb_latency_us", "us",
+				 "feedback sensor delay compensation"},
 };
 
 unsigned int cloop_param_count(void)
@@ -615,6 +621,12 @@ int cloop_param_get(unsigned int idx, float *val)
 		*val = cloop.speed.acc;
 		break;
 #endif
+	case PARAM_FB_PLL_BW:
+		return feedback_get_param(cloop.feedback, FEEDBACK_PARAM_PLL_BW,
+					  val);
+	case PARAM_FB_LATENCY_US:
+		return feedback_get_param(cloop.feedback,
+					  FEEDBACK_PARAM_LATENCY_US, val);
 	default:
 		return -EINVAL;
 	}
@@ -691,6 +703,14 @@ int cloop_param_set(unsigned int idx, float val)
 		cloop.speed.acc = val;
 		break;
 #endif
+	case PARAM_FB_PLL_BW:
+		ret = feedback_set_param(cloop.feedback, FEEDBACK_PARAM_PLL_BW,
+					 val);
+		break;
+	case PARAM_FB_LATENCY_US:
+		ret = feedback_set_param(cloop.feedback,
+					 FEEDBACK_PARAM_LATENCY_US, val);
+		break;
 	default:
 		ret = -EINVAL;
 		break;

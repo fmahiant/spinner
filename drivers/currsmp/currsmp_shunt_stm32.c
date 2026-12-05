@@ -42,6 +42,9 @@ struct currsmp_shunt_stm32_config {
 	/* ADC converting the auxiliary input on its own (NULL: injected) */
 	ADC_TypeDef *aux_adc;
 	struct stm32_pclken aux_pclken;
+	/* aux_adc oversampling: log2(ratio), right shift (0: off) */
+	uint8_t aux_ovs_log2;
+	uint8_t aux_ovs_shift;
 	const struct pinctrl_dev_config *pcfg;
 };
 
@@ -230,6 +233,22 @@ static int aux_adc_configure(const struct device *dev)
 	}
 
 	LL_ADC_SetChannelSamplingTime(adc, config->adc_ch_aux, smp);
+
+	if (config->aux_ovs_log2 > 0U) {
+#if defined(ADC_CFGR2_ROVSE)
+		/* CFGR2 OVSR = log2(ratio) - 1, OVSS = right shift */
+		LL_ADC_SetOverSamplingScope(adc,
+					    LL_ADC_OVS_GRP_REGULAR_CONTINUED);
+		LL_ADC_ConfigOverSamplingRatioShift(
+			adc,
+			(uint32_t)(config->aux_ovs_log2 - 1U)
+				<< ADC_CFGR2_OVSR_Pos,
+			(uint32_t)config->aux_ovs_shift << ADC_CFGR2_OVSS_Pos);
+#else
+		LOG_ERR("aux-oversampling: no ADC oversampler on this series");
+		return -ENOTSUP;
+#endif
+	}
 
 	ret = adc_power_up(adc, &config->aux_pclken);
 	if (ret < 0) {
@@ -486,8 +505,11 @@ static float currsmp_shunt_stm32_get_aux(const struct device *dev)
 	}
 
 	if (config->aux_adc != NULL) {
+		/* oversampling keeps log2(ratio) - shift extra bits */
 		return (float)LL_ADC_REG_ReadConversionData32(config->aux_adc) /
-		       (float)(1U << config->adc_resolution);
+		       (float)(1UL << (config->adc_resolution +
+				       config->aux_ovs_log2 -
+				       config->aux_ovs_shift));
 	}
 
 	return (float)LL_ADC_INJ_ReadConversionData32(config->adc,
@@ -634,6 +656,17 @@ PINCTRL_DT_INST_DEFINE(0);
 BUILD_ASSERT(!DT_INST_NODE_HAS_PROP(0, aux_adc) ||
 		     DT_INST_NODE_HAS_PROP(0, aux_channel),
 	     "aux-adc needs aux-channel");
+BUILD_ASSERT((DT_INST_PROP(0, aux_oversampling) == 1) ||
+		     DT_INST_NODE_HAS_PROP(0, aux_adc),
+	     "aux-oversampling needs aux-adc");
+
+/*
+ * aux-adc oversampling: keep as many extra bits as fit in the 16-bit data
+ * register, shift the rest out.
+ */
+#define AUX_OVS_LOG2 LOG2CEIL(DT_INST_PROP(0, aux_oversampling))
+#define AUX_OVS_EXTRA MIN(AUX_OVS_LOG2, 16 - DT_INST_PROP(0, adc_resolution))
+#define AUX_OVS_SHIFT (AUX_OVS_LOG2 - AUX_OVS_EXTRA)
 BUILD_ASSERT(!DT_INST_NODE_HAS_PROP(0, aux_adc) ||
 		     !DT_NODE_HAS_STATUS_OKAY(DT_INST_PHANDLE(0, aux_adc)),
 	     "aux-adc must stay disabled (not used by the Zephyr ADC driver)");
@@ -669,6 +702,8 @@ static const struct currsmp_shunt_stm32_config currsmp_shunt_stm32_config = {
 #if DT_INST_NODE_HAS_PROP(0, aux_adc)
 	.aux_adc = (ADC_TypeDef *)DT_REG_ADDR(DT_INST_PHANDLE(0, aux_adc)),
 	.aux_pclken = STM32_CLOCK_INFO(0, DT_INST_PHANDLE(0, aux_adc)),
+	.aux_ovs_log2 = AUX_OVS_LOG2,
+	.aux_ovs_shift = AUX_OVS_SHIFT,
 #endif
 	.pcfg = PINCTRL_DT_INST_DEV_CONFIG_GET(0),
 };

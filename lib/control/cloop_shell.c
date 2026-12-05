@@ -64,13 +64,21 @@ static int cmd_cloop_stop(const struct shell *shell, size_t argc, char **argv)
 
 static int cmd_cloop_set(const struct shell *shell, size_t argc, char **argv)
 {
-	if (argc != 2) {
+	float i_d = 0.0f;
+
+	if ((argc < 2) || (argc > 3)) {
 		shell_help(shell);
 		return -EINVAL;
 	}
 
-	/* NOTE: i_d = 0, assuming PMSM */
-	cloop_set_ref(0.0f, strtof(argv[1], NULL));
+	/* i_d defaults to 0 (PMSM); a d-axis step gives no torque, so it
+	 * measures the winding R/L and the current loop response
+	 */
+	if (argc == 3) {
+		i_d = strtof(argv[2], NULL);
+	}
+
+	cloop_set_ref(i_d, strtof(argv[1], NULL));
 
 	return 0;
 }
@@ -223,9 +231,10 @@ static void param_print(const struct shell *shell, unsigned int idx)
 	char b[24];
 	float val;
 
-	(void)cloop_param_get(idx, &val);
 	shell_print(shell, "%-13s %12s %-14s %s", info->name,
-		    fmt6(b, sizeof(b), val), info->unit, info->help);
+		    cloop_param_get(idx, &val) == 0 ? fmt6(b, sizeof(b), val)
+						    : "n/a",
+		    info->unit, info->help);
 }
 
 static int cmd_cloop_param(const struct shell *shell, size_t argc,
@@ -263,7 +272,10 @@ static int cmd_cloop_param(const struct shell *shell, size_t argc,
 		}
 
 		ret = cloop_param_set((unsigned int)idx, val);
-		if (ret < 0) {
+		if (ret == -ENOTSUP) {
+			shell_error(shell, "Not supported by this feedback");
+			return ret;
+		} else if (ret < 0) {
 			shell_error(shell, "Value out of range: %s", argv[2]);
 			return ret;
 		}
@@ -535,7 +547,7 @@ SHELL_STATIC_SUBCMD_SET_CREATE(
 		  cmd_cloop_start),
 	SHELL_CMD(stop, NULL, "Stop current regulation loop", cmd_cloop_stop),
 	SHELL_CMD(set, NULL,
-		  "Torque mode: set i_q target (full scale) <i_q>",
+		  "Torque mode: set targets (full scale) <i_q> [i_d]",
 		  cmd_cloop_set),
 #ifdef CONFIG_SPINNER_CLOOP_SPEED
 	SHELL_CMD(speed, NULL,
