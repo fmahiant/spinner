@@ -1,0 +1,24 @@
+# mcu-monitor (live variable monitoring over SWD) configuration for Spinner.
+# Builds live in the sibling Zephyr workspace; the probe config comes from
+# the Zephyr board (support/openocd.cfg) of the matching build.
+elf = ["../zephyrproject/build*/zephyr/zephyr.elf", "build*/zephyr/zephyr.elf"]
+
+[aliases]
+i_d = { expr = "cloop.i_d" }
+i_q = { expr = "cloop.i_q" }
+i_q_ref = { expr = "cloop.i_q_ref" }
+v_bus = { expr = "cloop.v_bus", unit = "V" }
+obs_speed = { expr = "flux_observer_data_0.omega_pll", scale = 0.15915494, unit = "Hz el." }
+obs_state = { expr = "flux_observer_data_0.state" }
+
+[watch.current_loop]
+signals = ["cloop.running", "i_d", "i_q", "i_q_ref", "cloop.v_d", "cloop.v_q", "v_bus"]
+rate_hz = 500
+
+[watch.speed_loop]
+signals = ["cloop.speed_mode", "cloop.speed_active", "cloop.speed.ref", "cloop.speed.ref_ramp", "cloop.speed.integ", "i_q_ref"]
+rate_hz = 200
+
+[watch.observer]
+signals = ["obs_state", "obs_speed", "flux_observer_data_0.blend", "flux_observer_data_0.omega_f", "i_q"]
+rate_hz = 500

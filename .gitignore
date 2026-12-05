@@ -9,3 +9,4 @@
 *.swp
 .vscode
 .~lock*
+*.pyc

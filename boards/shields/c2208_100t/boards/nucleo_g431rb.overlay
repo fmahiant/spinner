@@ -20,4 +20,10 @@
 
 	aux-adc = <&adc2>;
 	aux-channel = <12>;
+	/* scope (2026-12-05): OUT carries ~5 mV rms of sub-us ringing at
+	 * the sampling instant (0.7 deg mech in a single sample) but only
+	 * 0.06 deg averaged over 33 us: average 16 conversions (16 x 1.4 us
+	 * = 23 us < 33 us regulation period)
+	 */
+	aux-oversampling = <16>;
 };

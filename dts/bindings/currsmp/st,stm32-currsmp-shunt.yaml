@@ -109,6 +109,19 @@ properties:
       ADC (e.g. adc2 with adc1 on STM32G4) and stay disabled in devicetree
       (not used by the Zephyr ADC driver).
 
+  aux-oversampling:
+    type: int
+    default: 1
+    enum: [1, 2, 4, 8, 16, 32, 64, 128, 256]
+    description: |
+      Hardware oversampling ratio of aux-adc (regular group, continued
+      mode): each result is the mean of this many conversions, which
+      averages fast noise on the sensor output that a single sample would
+      keep. The extra resolution is kept (up to 16 bits). The result then
+      covers ratio x conversion time (e.g. 16 x 1.4 us = 23 us with 48
+      cycles at 42.5 MHz): keep it below the regulation period. Only with
+      aux-adc, on series whose ADC has an oversampler (e.g. STM32G4).
+
   aux-tsample:
     type: int
     default: 48
