@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
+
+config BOARD_B_G431B_ESC1
+	select SOC_STM32G431XX

@@ -9,3 +9,13 @@ config SPINNER_FEEDBACK_HALLS_STM32
 	select USE_STM32_LL_TIM
 	help
 	  Enable halls driver for STM32 SoCs
+
+config SPINNER_FEEDBACK_FLUX_OBSERVER
+	bool "Sensorless flux observer feedback driver"
+	default y
+	depends on DT_HAS_SPINNER_FLUX_OBSERVER_ENABLED
+	# regulation rate is taken from the SV-PWM frequency
+	depends on SPINNER_SVPWM_STM32
+	help
+	  Enable sensorless feedback based on a non-linear flux observer and a
+	  PLL, including an align + I/f open-loop startup sequence.

@@ -1,0 +1,23 @@
+/*
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * C2208-100T encoder analog output on NUCLEO-G431RB: PB2 (ADC2_IN12),
+ * morpho CN10 pin 22, next to GND on CN10 pin 20.
+ *
+ * X-NUCLEO-IHM16M1 leaves no ADC1 input free: PC2 potentiometer, PC0/PC1/
+ * PC3 BEMF dividers, PB12 overcurrent (R37), PB14 phase V enable, PB11
+ * phase V current (R41, fitted together with R42 on PB1), PA2/PA3 virtual
+ * COM port, PF0 HSE. PB2 is not connected by the shield, so the output is
+ * converted by ADC2 (aux-adc), free running.
+ *
+ * pinctrl-0 cannot be appended to: it repeats the X-NUCLEO-IHM16M1 analog
+ * pins (shunts PA1/PB1/PB0, VBUS PA0) and adds PB2.
+ */
+
+&currsmp {
+	pinctrl-0 = <&adc1_in2_pa1 &adc1_in12_pb1 &adc1_in15_pb0
+		     &adc1_in1_pa0 &adc2_in12_pb2>;
+
+	aux-adc = <&adc2>;
+	aux-channel = <12>;
+};

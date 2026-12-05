@@ -1,0 +1,53 @@
+# SPDX-License-Identifier: Apache-2.0
+
+config SPINNER_FEEDBACK_AS5600
+	bool "AS5600 magnetic encoder feedback driver"
+	default y
+	depends on DT_HAS_SPINNER_AS5600_FEEDBACK_ENABLED
+	# regulation rate is taken from the SV-PWM frequency
+	depends on SPINNER_SVPWM_STM32
+	select I2C
+	help
+	  Enable feedback from an AS5600 magnetic angle sensor read over I2C,
+	  with a tracking PLL and an alignment at the first start.
+
+if SPINNER_FEEDBACK_AS5600
+
+config SPINNER_FEEDBACK_AS5600_INIT_PRIORITY
+	int "Init priority"
+	default 70
+	help
+	  Must be after the I2C bus driver (CONFIG_I2C_INIT_PRIORITY).
+
+config SPINNER_FEEDBACK_AS5600_THREAD_PRIORITY
+	int "Sensor read thread priority"
+	default 2
+	help
+	  Preemptive priority of the thread reading the sensor. It should be
+	  higher than the shell and logging threads, so that samples are
+	  regular.
+
+config SPINNER_FEEDBACK_AS5600_THREAD_STACK_SIZE
+	int "Sensor read thread stack size"
+	default 768
+
+endif # SPINNER_FEEDBACK_AS5600
+
+config SPINNER_FEEDBACK_ANALOG_ENCODER
+	bool "Analog output angle sensor feedback driver"
+	default y
+	depends on DT_HAS_SPINNER_ANALOG_ENCODER_FEEDBACK_ENABLED
+	# regulation rate is taken from the SV-PWM frequency
+	depends on SPINNER_SVPWM_STM32
+	help
+	  Enable feedback from an absolute angle sensor analog output (e.g.
+	  AS5600 OUT) sampled by the current sampling ADC (aux-channel), with
+	  a tracking PLL and an alignment at the first start.
+
+config SPINNER_FEEDBACK_ANALOG_ENCODER_INIT_PRIORITY
+	int "Analog encoder feedback init priority"
+	default 85
+	depends on SPINNER_FEEDBACK_ANALOG_ENCODER
+	help
+	  Must be after the current sampling device
+	  (CONFIG_SPINNER_CURRSMP_INIT_PRIORITY).

@@ -39,6 +39,8 @@ struct currsmp_driver_api {
 			  currsmp_regulation_cb_t regulation_cb, void *ctx);
 	void (*get_currents)(const struct device *dev,
 			     struct currsmp_curr *curr);
+	float (*get_vbus)(const struct device *dev);
+	float (*get_aux)(const struct device *dev);
 	void (*set_sector)(const struct device *dev, uint8_t sector);
 	uint32_t (*get_smp_time)(const struct device *dev);
 	void (*start)(const struct device *dev);
@@ -79,6 +81,49 @@ static inline void currsmp_get_currents(const struct device *dev,
 	const struct currsmp_driver_api *api = dev->api;
 
 	api->get_currents(dev, curr);
+}
+
+/**
+ * @brief Get DC bus voltage, sampled together with the phase currents.
+ *
+ * @param[in] dev Current sampling device.
+ *
+ * @return Bus voltage in volts, 0 if bus voltage sampling is not available.
+ */
+static inline float currsmp_get_vbus(const struct device *dev)
+{
+	const struct currsmp_driver_api *api = dev->api;
+
+	if (api->get_vbus == NULL) {
+		return 0.0f;
+	}
+
+	return api->get_vbus(dev);
+}
+
+/**
+ * @brief Obtain the auxiliary analog input sampled with the currents.
+ *
+ * An optional extra ADC channel converted in the same triggered sequence as
+ * the currents (e.g. analog output of an absolute angle sensor), so it is
+ * fresh on every regulation cycle.
+ *
+ * @warning Only valid when called from the regulation callback.
+ *
+ * @param[in] dev Current sampling device.
+ *
+ * @return Input level as a fraction of the ADC full scale (0..1), negative
+ * if no auxiliary input is configured.
+ */
+static inline float currsmp_get_aux(const struct device *dev)
+{
+	const struct currsmp_driver_api *api = dev->api;
+
+	if (api->get_aux == NULL) {
+		return -1.0f;
+	}
+
+	return api->get_aux(dev);
 }
 
 /**

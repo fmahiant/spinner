@@ -62,6 +62,30 @@ Once you have built the application you can flash it by running:
 west flash
 ```
 
+### B-G431B-ESC1
+
+The `b_g431b_esc1` board definition provides basic Zephyr support for the
+STM32G431CB, 8 MHz oscillator and USART2 (PB3 TX, PB4 RX). It does not yet
+support the Spinner motor-control application. The board's shunt sensors use
+internal op-amps and ADC inputs on multiple ADCs, while Spinner currently uses
+one ADC. The inverter also uses complementary PWM outputs, but the current
+PWM driver sets the timer dead time to zero. Hall sensor wiring and phase
+alignment must also be validated for the motor in use.
+
+The Spinner application deliberately refuses to build for this board until
+these limitations are addressed. Do not use another board's motor-control
+configuration on it. Board support can be checked without driving the motor
+by building Zephyr's `hello_world` sample, for example from an existing Zephyr
+workspace in PowerShell:
+
+```powershell
+west build -b b_g431b_esc1 zephyr\samples\hello_world -d build-esc1-hello -- `
+  "-DZEPHYR_EXTRA_MODULES=C:\path\to\spinner"
+```
+
+Replace the example path with the absolute path to this repository. This is a
+build check only; the board definition has not been validated on hardware.
+
 ## Documentation
 
 The documentation is based on Sphinx. Doxygen is used to extract the API

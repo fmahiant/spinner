@@ -13,5 +13,6 @@ module-str = SPINNER_FEEDBACK
 source "subsys/logging/Kconfig.template.log_config"
 
 rsource "Kconfig.stm32"
+rsource "Kconfig.encoder"
 
 endif # SPINNER_FEEDBACK

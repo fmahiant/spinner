@@ -10,10 +10,20 @@
 };
 
 &currsmp {
-	pinctrl-0 = <&adc1_in2_pa1 &adc1_in12_pb1 &adc1_in15_pb0>;
+	pinctrl-0 = <&adc1_in2_pa1 &adc1_in12_pb1 &adc1_in15_pb0
+		     &adc1_in1_pa0>;
 	pinctrl-names = "default";
 
 	adc-channels = <2 12 15>;
+
+	/* 3-shunt: 0.33 Ohm, gain 2 x 0.764 (offset network), 3.3 V ADC span:
+	 * 3.3 / (0.33 * 2 * 0.764) = 6.545 A (MCSDK X-NUCLEO-IHM16M1.json)
+	 */
+	full-scale-current-ma = <6545>;
+
+	/* VBUS: CN7.28 / PA0 (factory default, R33), 180k/12k divider (1/16) */
+	vbus-channel = <1>;
+	vbus-scale-mv = <(3300 * 16)>;
 };
 
 &feedback {

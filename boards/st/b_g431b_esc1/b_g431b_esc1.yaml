@@ -1,0 +1,13 @@
+identifier: b_g431b_esc1
+name: ST B-G431B-ESC1 Discovery kit
+type: mcu
+arch: arm
+toolchain:
+  - zephyr
+  - gnuarmemb
+ram: 32
+flash: 128
+supported:
+  - gpio
+  - uart
+vendor: st

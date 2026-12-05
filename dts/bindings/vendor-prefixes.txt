@@ -1,0 +1,2 @@
+# Vendor prefixes used by Spinner bindings
+spinner	Spinner (Zephyr motor control)

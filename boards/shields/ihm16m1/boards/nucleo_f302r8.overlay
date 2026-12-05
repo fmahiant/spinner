@@ -14,6 +14,11 @@
 	pinctrl-names = "default";
 
 	adc-channels = <1 7 6>;
+
+	/* 3-shunt: 0.33 Ohm, gain 2 x 0.764 (offset network), 3.3 V ADC span:
+	 * 3.3 / (0.33 * 2 * 0.764) = 6.545 A (MCSDK X-NUCLEO-IHM16M1.json)
+	 */
+	full-scale-current-ma = <6545>;
 };
 
 &feedback {

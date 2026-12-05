@@ -1,0 +1,2 @@
+config SHIELD_GBM2804H_100T
+	def_bool $(shields_list_contains,gbm2804h_100t)
