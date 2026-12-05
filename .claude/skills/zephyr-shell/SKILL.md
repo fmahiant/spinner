@@ -86,6 +86,7 @@ motor. Read-only (always fine): `status`, `vbus`, `help`, `stream`,
 | `cloop speed <rpm>` | speed mode, mechanical rpm (needs `motor` node pole-pairs) |
 | `cloop vbus` | DC bus voltage |
 | `cloop status` | currents, voltages, angle, speed, Vbus, feedback state, PI gains |
+| `cloop param [name [value]]` | list / read / set live tuning (`cur_kp`, `cur_ki`, `speed_kp`, `speed_ki`, `speed_iq_max`, `speed_acc`); not stored, Kconfig defaults at boot. Changing gains while running can start a sustained oscillation: watch it, `cloop stop` if needed |
 | `cloop stream [ms\|off]` | `#t_ms,state,i_d,…` header, then `>` CSV lines (min 10 ms) |
 | `cloop capture now\|arm [N]` | ISR record every N cycles (33 µs at N=1), 512 samples; `arm` triggers on next start/set/speed |
 | `cloop capture status\|dump\|cancel` | `dump`: `#capture…`, header, rows, `#end` |

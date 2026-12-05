@@ -111,6 +111,52 @@ struct cloop_status {
  */
 void cloop_get_status(struct cloop_status *status);
 
+/** @brief Description of a tunable parameter. */
+struct cloop_param_info {
+	/** Short name (shell). */
+	const char *name;
+	/** Unit. */
+	const char *unit;
+	/** One line description. */
+	const char *help;
+};
+
+/** @brief Number of tunable parameters. */
+unsigned int cloop_param_count(void);
+
+/**
+ * @brief Get a tunable parameter description.
+ *
+ * @param idx Index (< cloop_param_count()).
+ * @return Description, NULL if @p idx is out of range.
+ */
+const struct cloop_param_info *cloop_param_info(unsigned int idx);
+
+/**
+ * @brief Find a tunable parameter by name.
+ *
+ * @return Index, or -ENOENT.
+ */
+int cloop_param_find(const char *name);
+
+/**
+ * @brief Read a tunable parameter (live value).
+ *
+ * @retval 0 Success.
+ * @retval -EINVAL Invalid index.
+ */
+int cloop_param_get(unsigned int idx, float *val);
+
+/**
+ * @brief Change a tunable parameter at run time (also while running).
+ *
+ * Defaults come from Kconfig/devicetree at boot; changes are not stored.
+ *
+ * @retval 0 Success.
+ * @retval -EINVAL Invalid index or value out of range.
+ */
+int cloop_param_set(unsigned int idx, float val);
+
 #if defined(CONFIG_SPINNER_CLOOP_CAPTURE) || defined(__DOXYGEN__)
 #include <stdint.h>
 

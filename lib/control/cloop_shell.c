@@ -195,6 +195,85 @@ static int cmd_cloop_status(const struct shell *shell, size_t argc,
 	return 0;
 }
 
+/**
+ * Format @p x with up to 6 decimals, trailing zeros removed (parameters span
+ * 1e-6 .. 1e5; no float printf support needed).
+ */
+static const char *fmt6(char *buf, size_t len, float x)
+{
+	int64_t m = (int64_t)((double)x * 1e6 + (x < 0.0f ? -0.5 : 0.5));
+	uint64_t a = (uint64_t)(m < 0 ? -m : m);
+	char frac[8];
+	int n;
+
+	(void)snprintk(frac, sizeof(frac), "%06u", (uint32_t)(a % 1000000U));
+	for (n = 6; (n > 1) && (frac[n - 1] == '0'); n--) {
+	}
+	frac[n] = '\0';
+
+	(void)snprintk(buf, len, "%s%u.%s", m < 0 ? "-" : "",
+		       (uint32_t)(a / 1000000U), frac);
+
+	return buf;
+}
+
+static void param_print(const struct shell *shell, unsigned int idx)
+{
+	const struct cloop_param_info *info = cloop_param_info(idx);
+	char b[24];
+	float val;
+
+	(void)cloop_param_get(idx, &val);
+	shell_print(shell, "%-13s %12s %-14s %s", info->name,
+		    fmt6(b, sizeof(b), val), info->unit, info->help);
+}
+
+static int cmd_cloop_param(const struct shell *shell, size_t argc,
+			   char **argv)
+{
+	char *end;
+	float val;
+	int idx;
+	int ret;
+
+	if (argc == 1) {
+		for (unsigned int i = 0U; i < cloop_param_count(); i++) {
+			param_print(shell, i);
+		}
+		return 0;
+	}
+
+	if (argc > 3) {
+		shell_help(shell);
+		return -EINVAL;
+	}
+
+	idx = cloop_param_find(argv[1]);
+	if (idx < 0) {
+		shell_error(shell, "Unknown parameter: %s (\"cloop param\" lists them)",
+			    argv[1]);
+		return -ENOENT;
+	}
+
+	if (argc == 3) {
+		val = strtof(argv[2], &end);
+		if ((end == argv[2]) || (*end != '\0')) {
+			shell_error(shell, "Invalid value: %s", argv[2]);
+			return -EINVAL;
+		}
+
+		ret = cloop_param_set((unsigned int)idx, val);
+		if (ret < 0) {
+			shell_error(shell, "Value out of range: %s", argv[2]);
+			return ret;
+		}
+	}
+
+	param_print(shell, (unsigned int)idx);
+
+	return 0;
+}
+
 /* speed column: rpm when pole pairs are known, else el. Hz */
 #define SPEED_UNIT (POLE_PAIRS > 0 ? "rpm" : "hz_el")
 
@@ -469,6 +548,10 @@ SHELL_STATIC_SUBCMD_SET_CREATE(
 		  "Show loop status: currents, voltages, angle, speed, "
 		  "Vbus, feedback state",
 		  cmd_cloop_status),
+	SHELL_CMD(param, NULL,
+		  "Tunable parameters, live (not stored): list, read or set "
+		  "[name [value]]",
+		  cmd_cloop_param),
 #ifdef CONFIG_SPINNER_CLOOP_STREAM
 	SHELL_CMD(stream, NULL,
 		  "Stream status as CSV lines ('>' prefix) "

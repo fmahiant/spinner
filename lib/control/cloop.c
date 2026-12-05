@@ -4,6 +4,7 @@
  */
 
 #include <errno.h>
+#include <string.h>
 
 #include <zephyr/device.h>
 #include <zephyr/devicetree.h>
@@ -535,6 +536,169 @@ void cloop_get_status(struct cloop_status *status)
 	status->speed_ref = 0.0f;
 	status->speed_ref_ramp = 0.0f;
 #endif
+}
+
+/*******************************************************************************
+ * Tunable parameters
+ ******************************************************************************/
+
+enum {
+	PARAM_CUR_KP,
+	PARAM_CUR_KI,
+#ifdef CONFIG_SPINNER_CLOOP_SPEED
+	PARAM_SPEED_KP,
+	PARAM_SPEED_KI,
+	PARAM_SPEED_IQ_MAX,
+	PARAM_SPEED_ACC,
+#endif
+	PARAM_COUNT,
+};
+
+static const struct cloop_param_info params[PARAM_COUNT] = {
+	[PARAM_CUR_KP] = {"cur_kp", "Vbus/fs",
+			  "current PI proportional (d and q), at present Vbus"},
+	[PARAM_CUR_KI] = {"cur_ki", "Vbus/fs/cycle",
+			  "current PI integral (d and q), at present Vbus"},
+#ifdef CONFIG_SPINNER_CLOOP_SPEED
+	[PARAM_SPEED_KP] = {"speed_kp", "fs/Hz_el",
+			    "speed PI proportional (Kconfig value / 1e6)"},
+	[PARAM_SPEED_KI] = {"speed_ki", "fs/Hz_el/s",
+			    "speed PI integral (Kconfig value / 1e6)"},
+	[PARAM_SPEED_IQ_MAX] = {"speed_iq_max", "fs",
+				"speed loop i_q limit (Kconfig value / 1000)"},
+	[PARAM_SPEED_ACC] = {"speed_acc", "Hz_el/s",
+			     "speed reference slew rate"},
+#endif
+};
+
+unsigned int cloop_param_count(void)
+{
+	return PARAM_COUNT;
+}
+
+const struct cloop_param_info *cloop_param_info(unsigned int idx)
+{
+	return idx < PARAM_COUNT ? &params[idx] : NULL;
+}
+
+int cloop_param_find(const char *name)
+{
+	for (unsigned int i = 0U; i < PARAM_COUNT; i++) {
+		if (strcmp(params[i].name, name) == 0) {
+			return (int)i;
+		}
+	}
+
+	return -ENOENT;
+}
+
+int cloop_param_get(unsigned int idx, float *val)
+{
+	switch (idx) {
+	case PARAM_CUR_KP:
+		*val = cloop.pid_i_q.Kp * cloop.v_scale;
+		break;
+	case PARAM_CUR_KI:
+		*val = cloop.pid_i_q.Ki * cloop.v_scale;
+		break;
+#ifdef CONFIG_SPINNER_CLOOP_SPEED
+	case PARAM_SPEED_KP:
+		*val = cloop.speed.kp;
+		break;
+	case PARAM_SPEED_KI:
+		*val = cloop.speed.ki;
+		break;
+	case PARAM_SPEED_IQ_MAX:
+		*val = cloop.speed.out_max;
+		break;
+	case PARAM_SPEED_ACC:
+		*val = cloop.speed.acc;
+		break;
+#endif
+	default:
+		return -EINVAL;
+	}
+
+	return 0;
+}
+
+/**
+ * Change the gains of an arm_pid instance, keeping its state (the
+ * incremental form stores the previous output, i.e. the integrator).
+ */
+static void pid_set_gains(arm_pid_instance_f32 *pid, float kp, float ki)
+{
+	pid->Kp = kp;
+	pid->Ki = ki;
+	arm_pid_init_f32(pid, 0);
+}
+
+int cloop_param_set(unsigned int idx, float val)
+{
+	int ret = 0;
+
+	if (!(val >= 0.0f)) { /* also rejects NaN */
+		return -EINVAL;
+	}
+
+	currsmp_pause(cloop.currsmp);
+
+	switch (idx) {
+	case PARAM_CUR_KP:
+		if (val > 100.0f) {
+			ret = -EINVAL;
+			break;
+		}
+		pid_set_gains(&cloop.pid_i_q, val / cloop.v_scale, cloop.pid_i_q.Ki);
+		pid_set_gains(&cloop.pid_i_d, val / cloop.v_scale, cloop.pid_i_d.Ki);
+		break;
+	case PARAM_CUR_KI:
+		if (val > 10.0f) {
+			ret = -EINVAL;
+			break;
+		}
+		pid_set_gains(&cloop.pid_i_q, cloop.pid_i_q.Kp, val / cloop.v_scale);
+		pid_set_gains(&cloop.pid_i_d, cloop.pid_i_d.Kp, val / cloop.v_scale);
+		break;
+#ifdef CONFIG_SPINNER_CLOOP_SPEED
+	case PARAM_SPEED_KP:
+		if (val > 10.0f) {
+			ret = -EINVAL;
+			break;
+		}
+		cloop.speed.kp = val;
+		break;
+	case PARAM_SPEED_KI:
+		if (val > 1000.0f) {
+			ret = -EINVAL;
+			break;
+		}
+		cloop.speed.ki = val;
+		break;
+	case PARAM_SPEED_IQ_MAX:
+		if (val > 1.0f) {
+			ret = -EINVAL;
+			break;
+		}
+		cloop.speed.out_max = val;
+		cloop.speed.integ = speed_ctrl_clamp(cloop.speed.integ, val);
+		break;
+	case PARAM_SPEED_ACC:
+		if ((val <= 0.0f) || (val > 100000.0f)) {
+			ret = -EINVAL;
+			break;
+		}
+		cloop.speed.acc = val;
+		break;
+#endif
+	default:
+		ret = -EINVAL;
+		break;
+	}
+
+	currsmp_resume(cloop.currsmp);
+
+	return ret;
 }
 
 #ifdef CONFIG_SPINNER_CLOOP_CAPTURE
