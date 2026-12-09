@@ -14,8 +14,13 @@ description: |
   The electrical offset, direction and pole pairs check come from an
   alignment at the first start after boot, as for spinner,as5600-feedback:
   the current vector is held at 0 deg electrical, turned by one electrical
-  turn and held again (align-ms in total). It needs current: set a torque
-  reference before "cloop start", or use speed mode (startup current).
+  turn and held again (fb/align_ms in total). It needs current: set a
+  torque reference before "cloop start", or use speed mode (startup
+  current).
+
+  The output range (fb/an_min, fb/an_max), tracking settings (fb/pll_bw,
+  fb/latency_us) and pole pairs are part of the motor configuration; the
+  feedback is selected at run time ("config set fb/type analog").
 
   The sensor must be supplied from the ADC reference voltage (3.3 V) so that
   its output range matches the ADC range. Example:
@@ -26,9 +31,8 @@ description: |
       };
 
       / {
-        feedback: feedback {
+        analog_encoder: analog-encoder {
           compatible = "spinner,analog-encoder-feedback";
-          motor = <&motor>;
           currsmp = <&currsmp>;
         };
       };
@@ -38,43 +42,7 @@ compatible: "spinner,analog-encoder-feedback"
 include: base.yaml
 
 properties:
-  motor:
-    type: phandle
-    required: true
-    description: Motor node ("spinner,motor"), for pole-pairs.
-
   currsmp:
     type: phandle
     required: true
     description: Current sampling node, with aux-channel set.
-
-  output-range-permille:
-    type: array
-    default: [0, 1000]
-    description: |
-      Sensor output at 0 and at 360 deg (just below), as a fraction of the
-      ADC full scale (per mille). AS5600 analog output: 0..100 % of VDD
-      (OUTS = 00, default) or 10..90 % (OUTS = 01, i.e. <100 900>).
-
-  latency-us:
-    type: int
-    default: 0
-    description: |
-      Sensor output delay (us), compensated by extrapolation at the
-      estimated speed. The AS5600 default filter (16x, settling 2.2 ms per
-      the datasheet) cannot be changed without I2C: tune by running at a
-      constant speed in both directions until the same |speed| needs the
-      same |i_q|.
-
-  pll-bandwidth:
-    type: int
-    default: 300
-    description: |
-      Tracking PLL natural frequency (rad/s), damping 0.707. Lower filters
-      more noise, higher follows accelerations better.
-
-  align-ms:
-    type: int
-    default: 500
-    description: |
-      Total alignment time (ms), split between the hold and turn steps.

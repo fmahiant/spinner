@@ -376,12 +376,15 @@ static int adc_configure(const struct device *dev)
 		}
 	}
 
-	/* configure ADC IRQ */
+	/*
+	 * configure ADC IRQ: lowest zero latency level, so that a more
+	 * urgent zero latency IRQ (turn pulse edge timer) can preempt the
+	 * regulation (with one level, all zero latency IRQs share it)
+	 */
 	LL_ADC_EnableIT_JEOS(config->adc);
 
 	IRQ_DIRECT_CONNECT(DT_IRQ_BY_IDX(DT_INST_PARENT(0), 0, irq),
-			   DT_IRQ_BY_IDX(DT_INST_PARENT(0), 0, priority),
-			   adc_irq, IRQ_ZERO_LATENCY);
+			   ZERO_LATENCY_LEVELS - 1, adc_irq, IRQ_ZERO_LATENCY);
 	irq_enable(config->adc_irq);
 
 	return 0;

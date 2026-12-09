@@ -11,25 +11,21 @@
 #include <zephyr/shell/shell.h>
 #include <zephyr/sys/printk.h>
 
+#include <spinner/config.h>
 #include <spinner/control/cloop.h>
+#include <spinner/drivers/svpwm.h>
 
 /*
  * Control works in electrical units; the shell converts to mechanical units
- * (rpm) when the motor pole pairs are known (motor node, "spinner,motor").
+ * (rpm) when the motor pole pairs are known (configuration
+ * "motor/pole_pairs").
  */
-#define MOTOR_NODE DT_NODELABEL(motor)
-
-#if DT_NODE_HAS_STATUS_OKAY(MOTOR_NODE)
-#define POLE_PAIRS DT_PROP(MOTOR_NODE, pole_pairs)
-BUILD_ASSERT(POLE_PAIRS > 0, "motor pole-pairs must be > 0");
-#else
-#define POLE_PAIRS 0
-#endif
+#define POLE_PAIRS ((uint32_t)spinner_cfg.motor.pole_pairs)
 
 /** Electrical Hz -> mechanical rpm (meaningful only if POLE_PAIRS > 0). */
 static inline float ehz_to_rpm(float ehz)
 {
-	return ehz * 60.0f / (float)MAX(POLE_PAIRS, 1);
+	return ehz * 60.0f / (float)MAX(POLE_PAIRS, 1U);
 }
 
 #ifdef CONFIG_SPINNER_CLOOP_SPEED
@@ -42,13 +38,37 @@ static inline float rpm_to_ehz(float rpm)
 
 static int cmd_cloop_start(const struct shell *shell, size_t argc, char **argv)
 {
-	ARG_UNUSED(shell);
+	int ret;
+
 	ARG_UNUSED(argc);
 	ARG_UNUSED(argv);
 
-	cloop_start();
+	ret = cloop_start();
+	if ((ret == -ENODEV) || (ret == -EINVAL)) {
+		enum spinner_fb_type t = cloop_start_failed_fb();
+		const char *key = (t == spinner_cfg_fb_type()) ? "fb/type"
+								 : "fb/hs_type";
 
-	return 0;
+		if (t == SPINNER_FB_NONE) {
+			shell_error(shell, "No feedback selected: "
+					   "\"config set fb/type <name>\"");
+		} else if (ret == -ENODEV) {
+			shell_error(shell, "Feedback \"%s\" (%s) not available "
+					   "on this board",
+				    spinner_cfg_fb_name(t), key);
+		} else {
+			shell_error(shell, "Configuration incomplete for "
+					   "feedback \"%s\" (%s, see log, "
+					   "\"config show\")",
+				    spinner_cfg_fb_name(t), key);
+		}
+	} else if (ret == -EALREADY) {
+		shell_error(shell, "Already running");
+	} else if (ret < 0) {
+		shell_error(shell, "Start failed (%d)", ret);
+	}
+
+	return ret;
 }
 
 static int cmd_cloop_stop(const struct shell *shell, size_t argc, char **argv)
@@ -96,8 +116,8 @@ static int cmd_cloop_speed(const struct shell *shell, size_t argc,
 	}
 
 	if (POLE_PAIRS == 0) {
-		shell_error(shell, "Unknown pole pairs: add a \"motor\" node "
-				   "(compatible \"spinner,motor\") to devicetree");
+		shell_error(shell, "Unknown pole pairs: "
+				   "\"config set motor/pole_pairs <n>\"");
 		return -ENOTSUP;
 	}
 
@@ -163,9 +183,45 @@ static int cmd_cloop_status(const struct shell *shell, size_t argc,
 
 	cloop_get_status(&st);
 
-	shell_print(shell, "running: %s, feedback state: %s",
-		    st.running ? "yes" : "no",
+	shell_print(shell, "running: %s, feedback: %s%s, state: %s",
+		    st.running ? "yes" : "no", spinner_cfg_fb_name(st.fb_type),
+		    st.fb_present ? "" : " (not available on this board)",
 		    st.fb_state != NULL ? st.fb_state : "n/a");
+	if (!st.fb_present) {
+		char avail[64];
+		size_t off = 0U;
+
+		avail[0] = '\0';
+		for (int t = SPINNER_FB_NONE + 1; t < SPINNER_FB_COUNT; t++) {
+			if (cloop_feedback_available((enum spinner_fb_type)t) &&
+			    (off < sizeof(avail))) {
+				off += snprintk(&avail[off], sizeof(avail) - off,
+						" %s",
+						spinner_cfg_fb_name(
+							(enum spinner_fb_type)t));
+			}
+		}
+		shell_print(shell, "available feedback:%s", avail);
+	}
+	if (st.fault != 0U) {
+		shell_print(shell, "fault: power stage trip (break%s%s), outputs off "
+				   "by hardware, loop stopped: check the supply "
+				   "(Vbus dip/rise) and currents, then start "
+				   "again",
+			    (st.fault & SVPWM_FAULT_BREAK) != 0U ? " BKIN" : "",
+			    (st.fault & SVPWM_FAULT_BREAK2) != 0U ? " BKIN2" : "");
+	}
+	if (st.hs_type != SPINNER_FB_NONE) {
+		shell_print(shell, "high speed feedback: %s%s, state: %s, "
+				   "weight: %d %%",
+			    spinner_cfg_fb_name(st.hs_type),
+			    st.hs_present ? "" : " (not available)",
+			    st.hs_state != NULL ? st.hs_state : "n/a",
+			    (int)(st.hs_weight * 100.0f + 0.5f));
+		shell_print(shell, "  its angle: %s deg (el.), speed: %s rpm",
+			    fmt3(b1, sizeof(b1), st.hs_eangle),
+			    fmt3(b2, sizeof(b2), ehz_to_rpm(st.hs_speed)));
+	}
 	shell_print(shell, "i_d: %s (ref %s), i_q: %s (ref %s) [full scale]",
 		    fmt3(b1, sizeof(b1), st.i_d), fmt3(b2, sizeof(b2), st.i_d_ref),
 		    fmt3(b3, sizeof(b3), st.i_q), fmt3(b4, sizeof(b4), st.i_q_ref));
@@ -189,99 +245,18 @@ static int cmd_cloop_status(const struct shell *shell, size_t argc,
 	shell_print(shell, "current PI: Kp %s, Ki %s /cycle [normalized], %s",
 		    fmt3(b1, sizeof(b1), st.i_kp),
 		    fmt3(b2, sizeof(b2), st.i_ki),
-		    st.gains_from_motor ? "from motor model" : "from Kconfig");
+		    st.gains_from_motor ? "from motor model (cloop/cur_bw)"
+					: "cloop/cur_kp, cloop/cur_ki");
 	if (st.speed_mode) {
 		shell_print(shell, "speed mode: ref %s rpm (ramp %s rpm), %s",
 			    fmt3(b1, sizeof(b1), ehz_to_rpm(st.speed_ref)),
 			    fmt3(b2, sizeof(b2), ehz_to_rpm(st.speed_ref_ramp)),
-			    st.speed_active ? "speed loop active"
-					    : "startup current");
+			    !st.speed_active ? "startup current"
+			    : st.v_limited ? "speed loop active, voltage limited"
+					   : "speed loop active");
 	} else {
 		shell_print(shell, "torque mode");
 	}
-
-	return 0;
-}
-
-/**
- * Format @p x with up to 6 decimals, trailing zeros removed (parameters span
- * 1e-6 .. 1e5; no float printf support needed).
- */
-static const char *fmt6(char *buf, size_t len, float x)
-{
-	int64_t m = (int64_t)((double)x * 1e6 + (x < 0.0f ? -0.5 : 0.5));
-	uint64_t a = (uint64_t)(m < 0 ? -m : m);
-	char frac[8];
-	int n;
-
-	(void)snprintk(frac, sizeof(frac), "%06u", (uint32_t)(a % 1000000U));
-	for (n = 6; (n > 1) && (frac[n - 1] == '0'); n--) {
-	}
-	frac[n] = '\0';
-
-	(void)snprintk(buf, len, "%s%u.%s", m < 0 ? "-" : "",
-		       (uint32_t)(a / 1000000U), frac);
-
-	return buf;
-}
-
-static void param_print(const struct shell *shell, unsigned int idx)
-{
-	const struct cloop_param_info *info = cloop_param_info(idx);
-	char b[24];
-	float val;
-
-	shell_print(shell, "%-13s %12s %-14s %s", info->name,
-		    cloop_param_get(idx, &val) == 0 ? fmt6(b, sizeof(b), val)
-						    : "n/a",
-		    info->unit, info->help);
-}
-
-static int cmd_cloop_param(const struct shell *shell, size_t argc,
-			   char **argv)
-{
-	char *end;
-	float val;
-	int idx;
-	int ret;
-
-	if (argc == 1) {
-		for (unsigned int i = 0U; i < cloop_param_count(); i++) {
-			param_print(shell, i);
-		}
-		return 0;
-	}
-
-	if (argc > 3) {
-		shell_help(shell);
-		return -EINVAL;
-	}
-
-	idx = cloop_param_find(argv[1]);
-	if (idx < 0) {
-		shell_error(shell, "Unknown parameter: %s (\"cloop param\" lists them)",
-			    argv[1]);
-		return -ENOENT;
-	}
-
-	if (argc == 3) {
-		val = strtof(argv[2], &end);
-		if ((end == argv[2]) || (*end != '\0')) {
-			shell_error(shell, "Invalid value: %s", argv[2]);
-			return -EINVAL;
-		}
-
-		ret = cloop_param_set((unsigned int)idx, val);
-		if (ret == -ENOTSUP) {
-			shell_error(shell, "Not supported by this feedback");
-			return ret;
-		} else if (ret < 0) {
-			shell_error(shell, "Value out of range: %s", argv[2]);
-			return ret;
-		}
-	}
-
-	param_print(shell, (unsigned int)idx);
 
 	return 0;
 }
@@ -322,7 +297,7 @@ static void stream_handler(struct k_work *work)
 
 	shell_print(stream_sh, ">%u,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s%s",
 		    k_uptime_get_32(),
-		    !st.running ? "stopped"
+		    !st.running ? (st.fault != 0U ? "fault" : "stopped")
 				: (st.fb_state != NULL ? st.fb_state : "run"),
 		    fmt3(b[0], sizeof(b[0]), st.i_d),
 		    fmt3(b[1], sizeof(b[1]), st.i_q),
@@ -462,7 +437,7 @@ static int cmd_cloop_capture_dump(const struct shell *shell, size_t argc,
 {
 	struct cloop_capture_info info;
 	struct cloop_capture_sample s;
-	char b[9][20];
+	char b[11][20];
 	int32_t t_us;
 #ifdef CONFIG_SPINNER_CLOOP_STREAM
 	bool streaming = (stream_sh != NULL);
@@ -489,8 +464,9 @@ static int cmd_cloop_capture_dump(const struct shell *shell, size_t argc,
 	shell_print(shell, "#capture,%u samples,decim %u,trigger at %u",
 		    info.samples, info.decim, info.pretrigger);
 	shell_print(shell,
-		    "t_us,i_d,i_q,i_q_ref,v_d,v_q,angle,speed_%s,v_bus%s",
-		    SPEED_UNIT, info.has_meas_angle ? ",meas_angle" : "");
+		    "t_us,i_d,i_q,i_q_ref,v_d,v_q,angle,speed_%s,v_bus%s%s",
+		    SPEED_UNIT, info.has_meas_angle ? ",meas_angle" : "",
+		    info.has_hs ? ",hs_angle,hs_weight" : "");
 
 	for (uint32_t i = 0U; i < info.samples; i++) {
 		if (cloop_capture_get(i, &s) < 0) {
@@ -500,7 +476,7 @@ static int cmd_cloop_capture_dump(const struct shell *shell, size_t argc,
 		t_us = (int32_t)(((int32_t)i - (int32_t)info.pretrigger) *
 				 info.period * 1.0e6f);
 
-		shell_print(shell, "%d,%s,%s,%s,%s,%s,%s,%s,%s%s", t_us,
+		shell_print(shell, "%d,%s,%s,%s,%s,%s,%s,%s,%s%s%s%s", t_us,
 			    fmt3(b[0], sizeof(b[0]), s.i_d),
 			    fmt3(b[1], sizeof(b[1]), s.i_q),
 			    fmt3(b[2], sizeof(b[2]), s.i_q_ref),
@@ -510,7 +486,11 @@ static int cmd_cloop_capture_dump(const struct shell *shell, size_t argc,
 			    fmt3(b[6], sizeof(b[6]), speed_out(s.speed)),
 			    fmt3(b[7], sizeof(b[7]), s.v_bus),
 			    opt_col(b[8], sizeof(b[8]), info.has_meas_angle,
-				    s.meas_angle));
+				    s.meas_angle),
+			    opt_col(b[9], sizeof(b[9]), info.has_hs,
+				    s.hs_eangle),
+			    opt_col(b[10], sizeof(b[10]), info.has_hs,
+				    s.hs_weight));
 	}
 
 	shell_print(shell, "#end");
@@ -560,10 +540,6 @@ SHELL_STATIC_SUBCMD_SET_CREATE(
 		  "Show loop status: currents, voltages, angle, speed, "
 		  "Vbus, feedback state",
 		  cmd_cloop_status),
-	SHELL_CMD(param, NULL,
-		  "Tunable parameters, live (not stored): list, read or set "
-		  "[name [value]]",
-		  cmd_cloop_param),
 #ifdef CONFIG_SPINNER_CLOOP_STREAM
 	SHELL_CMD(stream, NULL,
 		  "Stream status as CSV lines ('>' prefix) "

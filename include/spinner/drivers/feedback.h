@@ -61,10 +61,12 @@ struct feedback_driver_api {
 	float (*get_speed)(const struct device *dev);
 	void (*update)(const struct device *dev,
 		       const struct feedback_input *in);
-	void (*reset)(const struct device *dev);
+	int (*reset)(const struct device *dev);
 	const char *(*get_state_name)(const struct device *dev);
 	bool (*is_valid)(const struct device *dev);
 	float (*get_measured_angle)(const struct device *dev);
+	void (*set_reference)(const struct device *dev, float eangle,
+			      float speed, bool valid);
 };
 
 /** @endcond */
@@ -117,19 +119,30 @@ static inline void feedback_update(const struct device *dev,
 }
 
 /**
- * @brief Reset feedback state (e.g. restart sensorless startup sequence).
+ * @brief Reset feedback state before a start (e.g. restart the sensorless
+ * startup sequence).
+ *
+ * Implementations read their settings from the motor configuration
+ * (spinner_cfg) here, and (re)configure shared hardware (e.g. a timer used
+ * either for Halls or for an encoder).
  *
  * @note Must be called while regulation is stopped.
  *
  * @param dev Feedback instance.
+ *
+ * @retval 0 Success.
+ * @retval -EINVAL Configuration incomplete or invalid (see log).
+ * @retval <0 Other error.
  */
-static inline void feedback_reset(const struct device *dev)
+static inline int feedback_reset(const struct device *dev)
 {
 	const struct feedback_driver_api *api = dev->api;
 
-	if (api->reset != NULL) {
-		api->reset(dev);
+	if (api->reset == NULL) {
+		return 0;
 	}
+
+	return api->reset(dev);
 }
 
 /**
@@ -205,6 +218,46 @@ static inline float feedback_get_measured_angle(const struct device *dev)
 	}
 
 	return api->get_measured_angle(dev);
+}
+
+/**
+ * @brief Check whether the feedback can track a reference feedback
+ * (feedback_set_reference()), i.e. be used as high speed feedback next to a
+ * sensor.
+ *
+ * @param dev Feedback instance.
+ * @return true if supported.
+ */
+static inline bool feedback_has_reference(const struct device *dev)
+{
+	const struct feedback_driver_api *api = dev->api;
+
+	return api->set_reference != NULL;
+}
+
+/**
+ * @brief Give the angle and speed of another feedback (hybrid operation).
+ *
+ * A high speed feedback (e.g. sensorless) running next to a sensor uses it
+ * instead of its own startup: it starts from the reference, and reports
+ * valid (feedback_is_valid()) once it has agreed with it long enough. Its
+ * reset() selects this mode from the configuration (fb/hs_type).
+ *
+ * @warning Called from the regulation IRQ, before feedback_update().
+ *
+ * @param dev Feedback instance.
+ * @param eangle Reference electrical angle (deg).
+ * @param speed Reference speed (Hz el.).
+ * @param valid Reference is valid (feedback_is_valid() of the sensor).
+ */
+static inline void feedback_set_reference(const struct device *dev,
+					  float eangle, float speed, bool valid)
+{
+	const struct feedback_driver_api *api = dev->api;
+
+	if (api->set_reference != NULL) {
+		api->set_reference(dev, eangle, speed, valid);
+	}
 }
 
 /**

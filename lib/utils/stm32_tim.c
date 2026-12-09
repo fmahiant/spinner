@@ -4,6 +4,7 @@
  */
 
 #include <zephyr/device.h>
+#include <zephyr/sys/__assert.h>
 
 #include <spinner/utils/stm32_tim.h>
 
@@ -40,4 +41,38 @@ int stm32_tim_clk_get(const struct stm32_pclken *pclken, uint32_t *tim_clk)
 	}
 
 	return 0;
+}
+
+/** Shared timers (one entry per timer claimed so far). */
+#define TIM_SHARED_MAX 4U
+
+static struct {
+	const void *timer;
+	const void *owner;
+} tim_owners[TIM_SHARED_MAX];
+
+bool stm32_tim_claim(const void *timer, const void *owner)
+{
+	size_t free_slot = TIM_SHARED_MAX;
+
+	for (size_t i = 0U; i < TIM_SHARED_MAX; i++) {
+		if (tim_owners[i].timer == timer) {
+			if (tim_owners[i].owner == owner) {
+				return true;
+			}
+			tim_owners[i].owner = owner;
+			return false;
+		}
+		if ((tim_owners[i].timer == NULL) && (free_slot == TIM_SHARED_MAX)) {
+			free_slot = i;
+		}
+	}
+
+	__ASSERT(free_slot < TIM_SHARED_MAX, "too many shared timers");
+	if (free_slot < TIM_SHARED_MAX) {
+		tim_owners[free_slot].timer = timer;
+		tim_owners[free_slot].owner = owner;
+	}
+
+	return false;
 }

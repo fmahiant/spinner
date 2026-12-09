@@ -23,9 +23,56 @@
 	};
 };
 
+/*
+ * Feedback the board can provide; the one in use is selected at run time by
+ * the motor configuration ("config set fb/type <name>"). The Hall and
+ * encoder inputs share TIM2 (Hall/encoder connector of the power stages):
+ * pins are set by the power stage shield.
+ */
 &timers2 {
-	feedback: feedback {
+	halls: halls {
 		compatible = "st,stm32-halls";
-		phase-shift = <60>;
+	};
+
+	encoder: encoder {
+		compatible = "st,stm32-encoder";
+	};
+};
+
+/ {
+	sensorless: sensorless {
+		compatible = "spinner,flux-observer";
+	};
+};
+
+/*
+ * Motor configuration storage (settings, ZMS): last 8 KB (4 pages, the
+ * board has 4 KB). The MCUboot partitions of the board are replaced by a
+ * single code partition in front of it: the image is linked there
+ * (CONFIG_USE_DT_CODE_PARTITION, see spinner/boards/nucleo_g431rb.conf), so
+ * that it cannot overlap the storage.
+ */
+/delete-node/ &boot_partition;
+/delete-node/ &slot0_partition;
+/delete-node/ &slot1_partition;
+/delete-node/ &storage_partition;
+
+/ {
+	chosen {
+		zephyr,code-partition = &code_partition;
+	};
+};
+
+&flash0 {
+	partitions {
+		code_partition: partition@0 {
+			label = "code";
+			reg = <0x00000000 DT_SIZE_K(120)>;
+		};
+
+		storage_partition: partition@1e000 {
+			label = "storage";
+			reg = <0x0001e000 DT_SIZE_K(8)>;
+		};
 	};
 };

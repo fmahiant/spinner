@@ -1,0 +1,35 @@
+# SPDX-License-Identifier: Apache-2.0
+
+description: |
+  Incremental A/B (quadrature) encoder on an STM32 timer in encoder mode
+  (A on CH1, B on CH2). The index (Z) is not used.
+
+  Only the wiring is described here: the lines per turn (fb/enc_cpr) and
+  the tracking settings are part of the motor configuration, and the
+  feedback is selected at run time ("config set fb/type encoder").
+
+  The node is a child of the timer. The same timer may also have an
+  "st,stm32-halls" node on the same pins (Hall/encoder connector): the
+  feedback in use configures the timer when it starts. Example:
+
+      &timers2 {
+        status = "okay";
+
+        encoder: encoder {
+            compatible = "st,stm32-encoder";
+
+            pinctrl-0 = <&tim2_ch1_pa15 &tim2_ch2_pb3>;
+            pinctrl-names = "default";
+        };
+      };
+
+compatible: "st,stm32-encoder"
+
+include: [base.yaml, pinctrl-device.yaml]
+
+properties:
+  pinctrl-0:
+    required: true
+
+  pinctrl-names:
+    required: true

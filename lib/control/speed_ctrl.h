@@ -19,6 +19,14 @@ struct speed_ctrl {
 	float dt;
 	/** Output (i_q) limit, symmetric. */
 	float out_max;
+	/**
+	 * Output range reachable now (within +-out_max), set before each
+	 * step: e.g. limited to the measured i_q while the voltage saturates,
+	 * so that the integrator does not wind up towards a current that
+	 * cannot flow.
+	 */
+	float out_hi;
+	float out_lo;
 	/** Reference slew rate (speed units per second). */
 	float acc;
 	/** Target reference. */
@@ -46,13 +54,16 @@ static inline void speed_ctrl_reset(struct speed_ctrl *c, float speed,
 {
 	c->ref_ramp = speed;
 	c->integ = speed_ctrl_clamp(out, c->out_max);
+	c->out_hi = c->out_max;
+	c->out_lo = -c->out_max;
 }
 
 /**
  * @brief Run one controller step.
  *
  * Anti-windup by conditional integration: the integrator is frozen while the
- * output saturates in the direction of the error.
+ * output saturates in the direction of the error. The output and the
+ * integrator are limited to [out_lo, out_hi] (within +-out_max).
  *
  * @param c Controller.
  * @param speed Measured speed.
@@ -71,23 +82,27 @@ static inline float speed_ctrl_step(struct speed_ctrl *c, float speed)
 		c->ref_ramp = c->ref;
 	}
 
+	float hi = (c->out_hi < c->out_max) ? c->out_hi : c->out_max;
+	float lo = (c->out_lo > -c->out_max) ? c->out_lo : -c->out_max;
+
 	err = c->ref_ramp - speed;
 	integ = c->integ + c->ki * err * c->dt;
 	out = c->kp * err + integ;
 
-	if (out > c->out_max) {
-		out = c->out_max;
+	if (out > hi) {
+		out = hi;
 		if (err > 0.0f) {
 			integ = c->integ;
 		}
-	} else if (out < -c->out_max) {
-		out = -c->out_max;
+	} else if (out < lo) {
+		out = lo;
 		if (err < 0.0f) {
 			integ = c->integ;
 		}
 	}
 
-	c->integ = speed_ctrl_clamp(integ, c->out_max);
+	/* also pull a stored integrator back into the reachable range */
+	c->integ = (integ > hi) ? hi : ((integ < lo) ? lo : integ);
 
 	return out;
 }

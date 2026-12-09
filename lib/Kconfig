@@ -3,6 +3,7 @@
 
 menu "Libraries"
 
+rsource "config/Kconfig"
 rsource "control/Kconfig"
 rsource "svm/Kconfig"
 rsource "utils/Kconfig"

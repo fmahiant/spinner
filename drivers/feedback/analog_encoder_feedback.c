@@ -16,6 +16,7 @@
 #include <zephyr/logging/log.h>
 #include <zephyr/sys/util.h>
 
+#include <spinner/config.h>
 #include <spinner/drivers/currsmp.h>
 #include <spinner/drivers/feedback.h>
 
@@ -64,15 +65,12 @@ LOG_MODULE_REGISTER(analog_encoder_feedback, CONFIG_SPINNER_FEEDBACK_LOG_LEVEL);
 
 struct analog_encoder_feedback_config {
 	const struct device *currsmp;
-	/* output level (fraction of ADC full scale) at 0 and 360 deg */
-	float out_min;
-	float out_span;
-	/* tracking defaults (devicetree), copied to data->cfg at init */
-	struct enc_track_cfg track;
-	float pll_wn;
 };
 
 struct analog_encoder_feedback_data {
+	/* output level (fraction of ADC full scale) at 0 and 360 deg */
+	float out_min;
+	float out_span;
 	/* last sample out of the output range */
 	bool out_of_range;
 	/* consecutive samples at an ADC rail (see SAT_LOW/SAT_HIGH) */
@@ -111,7 +109,7 @@ static void analog_encoder_feedback_update(const struct device *dev,
 	ARG_UNUSED(in);
 
 	level = currsmp_get_aux(config->currsmp);
-	meas = (level - config->out_min) / config->out_span;
+	meas = (level - data->out_min) / data->out_span;
 
 	/* small excursions (noise around 0/360 deg) are folded back */
 	data->out_of_range = (meas < -0.05f) || (meas > 1.05f);
@@ -135,12 +133,50 @@ static void analog_encoder_feedback_update(const struct device *dev,
 		       meas, 0.0f);
 }
 
-static void analog_encoder_feedback_reset(const struct device *dev)
+static void pll_set(struct analog_encoder_feedback_data *data, float wn)
+{
+	data->pll_wn = wn;
+	data->cfg.alpha = 2.0f * PLL_ZETA * wn * T_REG;
+	data->cfg.beta = wn * wn * T_REG;
+}
+
+static int analog_encoder_feedback_reset(const struct device *dev)
 {
 	struct analog_encoder_feedback_data *data = dev->data;
+	uint32_t pp = (uint32_t)spinner_cfg.motor.pole_pairs;
+	float out_min = spinner_cfg.fb.an_min;
+	float out_span = spinner_cfg.fb.an_max - spinner_cfg.fb.an_min;
+
+	if (pp == 0U) {
+		LOG_ERR("Analog encoder needs motor/pole_pairs");
+		return -EINVAL;
+	}
+
+	if (out_span < 0.05f) {
+		LOG_ERR("fb/an_max must be above fb/an_min");
+		return -EINVAL;
+	}
+
+	/* the sensor is absolute: alignment kept unless the setup changed */
+	if ((pp != data->cfg.pole_pairs) || (out_min != data->out_min) ||
+	    (out_span != data->out_span)) {
+		data->track.calibrated = false;
+	}
+
+	data->out_min = out_min;
+	data->out_span = out_span;
+	data->cfg.pole_pairs = pp;
+	data->cfg.latency = spinner_cfg.fb.latency_us * 1e-6f;
+	data->cfg.align_step = spinner_cfg.fb.align_ms * 0.5e-3f;
+	data->cfg.settle = SETTLE_SAMPLES;
+	data->cfg.gate = GATE_TURNS;
+	data->cfg.gate_max = GATE_MAX_SAMPLES;
+	pll_set(data, spinner_cfg.fb.pll_bw);
 
 	data->sat_run = 0U;
 	enc_track_reset(&data->track);
+
+	return 0;
 }
 
 static const char *analog_encoder_feedback_get_state_name(const struct device *dev)
@@ -179,6 +215,13 @@ static bool analog_encoder_feedback_is_valid(const struct device *dev)
 static float analog_encoder_feedback_get_measured_angle(const struct device *dev)
 {
 	const struct analog_encoder_feedback_config *config = dev->config;
+	/* configuration values: also meaningful before the first start */
+	float out_min = spinner_cfg.fb.an_min;
+	float out_span = spinner_cfg.fb.an_max - spinner_cfg.fb.an_min;
+
+	if (out_span <= 0.0f) {
+		return 0.0f;
+	}
 
 	/*
 	 * Read the sensor level now rather than the last regulation sample:
@@ -186,9 +229,8 @@ static float analog_encoder_feedback_get_measured_angle(const struct device *dev
 	 * also follows the shaft while the loop is stopped (turning it by
 	 * hand); with the injected sequence it is the last sample anyway.
 	 */
-	return enc_track_wrap1((currsmp_get_aux(config->currsmp) -
-				config->out_min) /
-			       config->out_span) *
+	return enc_track_wrap1((currsmp_get_aux(config->currsmp) - out_min) /
+			       out_span) *
 	       360.0f;
 }
 
@@ -222,9 +264,7 @@ static int analog_encoder_feedback_set_param(const struct device *dev,
 		if (!(val >= 10.0f) || (val > 0.05f * 2.0f * 3.14159265f * F_REG)) {
 			return -EINVAL;
 		}
-		data->pll_wn = val;
-		data->cfg.alpha = 2.0f * PLL_ZETA * val * T_REG;
-		data->cfg.beta = val * val * T_REG;
+		pll_set(data, val);
 		return 0;
 	case FEEDBACK_PARAM_LATENCY_US:
 		if (!(val >= 0.0f) || (val > 20000.0f)) {
@@ -263,48 +303,27 @@ static int analog_encoder_feedback_init(const struct device *dev)
 		return -ENODEV;
 	}
 
-	data->cfg = config->track;
-	data->pll_wn = config->pll_wn;
-	enc_track_reset(&data->track);
+	/* settings come from the configuration at each start */
+	pll_set(data, 300.0f);
+	enc_track_uncalibrate(&data->track);
 
 	return 0;
 }
 
-#define PLL_WN(n) ((float)DT_INST_PROP(n, pll_bandwidth))
-#define MOTOR(n) DT_INST_PHANDLE(n, motor)
 #define CURRSMP(n) DT_INST_PHANDLE(n, currsmp)
-#define OUT_MIN(n) DT_INST_PROP_BY_IDX(n, output_range_permille, 0)
-#define OUT_MAX(n) DT_INST_PROP_BY_IDX(n, output_range_permille, 1)
 
 #define ANALOG_ENCODER_FEEDBACK_DEFINE(n)                                      \
 	BUILD_ASSERT(DT_NODE_HAS_PROP(CURRSMP(n), aux_channel),                \
 		     "currsmp needs aux-channel (sensor output)");             \
-	BUILD_ASSERT(DT_INST_PROP_LEN(n, output_range_permille) == 2,          \
-		     "output-range-permille needs <min max>");                 \
-	BUILD_ASSERT(OUT_MAX(n) > OUT_MIN(n) && OUT_MAX(n) <= 1000,            \
-		     "output-range-permille: 0 <= min < max <= 1000");         \
-                                                                               \
+                                                                              \
 	static const struct analog_encoder_feedback_config                     \
 		analog_encoder_feedback_config_##n = {                         \
 		.currsmp = DEVICE_DT_GET(CURRSMP(n)),                          \
-		.out_min = OUT_MIN(n) * 1e-3f,                                 \
-		.out_span = (OUT_MAX(n) - OUT_MIN(n)) * 1e-3f,                 \
-		.track = {                                                     \
-			.alpha = 2.0f * PLL_ZETA * PLL_WN(n) * T_REG,          \
-			.beta = PLL_WN(n) * PLL_WN(n) * T_REG,                 \
-			.latency = DT_INST_PROP(n, latency_us) * 1e-6f,        \
-			.pole_pairs = DT_PROP(MOTOR(n), pole_pairs),           \
-			.align_step = DT_INST_PROP(n, align_ms) * 0.5e-3f,     \
-			.settle = SETTLE_SAMPLES,                              \
-			.gate = GATE_TURNS,                                    \
-			.gate_max = GATE_MAX_SAMPLES,                          \
-		},                                                             \
-		.pll_wn = PLL_WN(n),                                           \
 	};                                                                     \
-                                                                               \
+                                                                              \
 	static struct analog_encoder_feedback_data                             \
 		analog_encoder_feedback_data_##n;                              \
-                                                                               \
+                                                                              \
 	DEVICE_DT_INST_DEFINE(n, analog_encoder_feedback_init, NULL,           \
 			      &analog_encoder_feedback_data_##n,               \
 			      &analog_encoder_feedback_config_##n, POST_KERNEL, \

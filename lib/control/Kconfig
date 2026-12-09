@@ -7,9 +7,16 @@ menuconfig SPINNER_CLOOP
 	select CMSIS_DSP
 	select CMSIS_DSP_CONTROLLER
 	select CMSIS_DSP_TABLES_ARM_SIN_COS_F32
+	select SPINNER_CONFIG
 	depends on SPINNER_CURRSMP && SPINNER_FEEDBACK && SPINNER_SVPWM
+	# regulation period is derived from the SV-PWM frequency
+	depends on SPINNER_SVPWM_STM32
 
 if SPINNER_CLOOP
+
+module = SPINNER_CLOOP
+module-str = SPINNER_CLOOP
+source "subsys/logging/Kconfig.template.log_config"
 
 config SPINNER_CLOOP_SHELL
 	bool "Control loop shell"
@@ -17,64 +24,6 @@ config SPINNER_CLOOP_SHELL
 	depends on SHELL
 	help
 	  Utility shell to test current loop.
-
-config SPINNER_CLOOP_GAINS_FROM_MOTOR
-	bool "Current PI gains from the motor model"
-	default y
-	# regulation period is derived from the SV-PWM frequency
-	depends on SPINNER_SVPWM_STM32
-	help
-	  When the "motor" node provides phase-resistance-mohm and
-	  phase-inductance-uh, and the current sampling node provides
-	  full-scale-current-ma, compute the d/q current PI gains for
-	  SPINNER_CLOOP_CURRENT_BW (pole/zero cancellation):
-	    Kp = L * wc, Ki = R * wc (wc = 2 * pi * bandwidth).
-	  The PI output is in volts and divided by the measured bus voltage,
-	  so the loop bandwidth does not change with the supply. Otherwise
-	  (or if disabled) the T_* / F_* constants below are used.
-
-config SPINNER_CLOOP_CURRENT_BW
-	int "Current loop bandwidth (Hz)"
-	default 500
-	range 10 5000
-	depends on SPINNER_CLOOP_GAINS_FROM_MOTOR
-	help
-	  Closed loop bandwidth of the current loops. Keep it well below the
-	  regulation rate (PWM frequency / 20 or less).
-
-config SPINNER_CLOOP_VBUS_NOMINAL_MV
-	int "Nominal bus voltage (mV)"
-	default 12000
-	depends on SPINNER_CLOOP_GAINS_FROM_MOTOR
-	help
-	  Bus voltage used to scale the PI output when it is not measured
-	  (current sampling without vbus-channel).
-
-config SPINNER_CLOOP_T_KP
-	int "Torque PID proportional constant"
-	default 1500
-	help
-	  Torque PID controller proportional (Kp) constant. Value is in thousands.
-	  Normalized units (full scale current -> fraction of bus voltage).
-	  Not used when gains are computed from the motor model.
-
-config SPINNER_CLOOP_T_KI
-	int "Torque PID integral constant"
-	default 0
-	help
-	  Torque PID controller Integral (Ki) constant. Value is in thousands.
-
-config SPINNER_CLOOP_F_KP
-	int "Flux PID proportional constant"
-	default 1500
-	help
-	  Flux PID controller proportional (Kp) constant. Value is in thousands.
-
-config SPINNER_CLOOP_F_KI
-	int "Flux PID integral constant"
-	default 0
-	help
-	  Flux PID controller integral (Ki) constant. Value is in thousands.
 
 menuconfig SPINNER_CLOOP_SPEED
 	bool "Speed loop"
@@ -84,7 +33,8 @@ menuconfig SPINNER_CLOOP_SPEED
 	help
 	  Speed PI loop on top of the current loop (cloop_set_speed()). Speed
 	  units are those of the feedback driver (electrical Hz). Currents are
-	  normalized to the current sampling full scale.
+	  normalized to the current sampling full scale. Gains and limits are
+	  part of the stored configuration (cloop/speed_kp, ...).
 
 if SPINNER_CLOOP_SPEED
 
@@ -95,40 +45,6 @@ config SPINNER_CLOOP_SPEED_DIV
 	help
 	  Speed loop runs once every N current regulation cycles (30 at
 	  30 kHz PWM: 1 kHz).
-
-config SPINNER_CLOOP_SPEED_KP
-	int "Speed PI proportional constant"
-	default 1000
-	help
-	  Proportional gain: i_q (full scale) per electrical Hz of error.
-	  Value is in millionths.
-
-config SPINNER_CLOOP_SPEED_KI
-	int "Speed PI integral constant"
-	default 20000
-	help
-	  Integral gain: i_q (full scale) per electrical Hz of error and
-	  second. Value is in millionths.
-
-config SPINNER_CLOOP_SPEED_IQ_MAX
-	int "Speed loop i_q limit"
-	default 150
-	help
-	  Maximum |i_q| reference set by the speed loop (full scale).
-	  Value is in thousands.
-
-config SPINNER_CLOOP_SPEED_IQ_START
-	int "Speed mode startup i_q"
-	default 100
-	help
-	  i_q reference applied in speed mode while the feedback is not valid
-	  (e.g. sensorless align and open-loop ramp). Value is in thousands.
-
-config SPINNER_CLOOP_SPEED_ACC
-	int "Speed reference slew rate"
-	default 200
-	help
-	  Maximum rate of change of the speed reference (electrical Hz/s).
 
 endif # SPINNER_CLOOP_SPEED
 
@@ -182,6 +98,35 @@ config SPINNER_CLOOP_CAPTURE_PRETRIGGER
 	  buffer holds samples recorded before the trigger.
 
 endif # SPINNER_CLOOP_CAPTURE
+
+config SPINNER_CLOOP_TURN_PULSE
+	bool "Once per turn pulse output and home input"
+	default y
+	depends on DT_HAS_SPINNER_TURN_PULSE_ENABLED
+	select GPIO
+	help
+	  Drives the "spinner,turn-pulse" output each time the rotor passes
+	  a configurable angle (pulse/offset) from the home position, with
+	  any feedback. The optional home input (dedicated pin) sets the home
+	  position during a homing move ("pulse home": the motor turns at
+	  pulse/home_rpm until the input edge, then stops), or on every edge
+	  (pulse/home_mode). "pulse home set" sets it by hand.
+
+config SPINNER_CLOOP_TURN_PULSE_TIMER
+	bool
+	default y
+	depends on SPINNER_CLOOP_TURN_PULSE
+	depends on $(dt_compat_any_has_prop,$(DT_COMPAT_SPINNER_TURN_PULSE),timer)
+	select USE_STM32_LL_TIM
+	select SPINNER_UTILS_STM32
+	help
+	  The "spinner,turn-pulse" node has a timer: the pulse edges are
+	  timed from the predicted crossing, by a zero-latency interrupt
+	  above the control loop, instead of following the control cycles.
+
+# the edge timer interrupt preempts the control loop (both zero latency)
+configdefault ZERO_LATENCY_LEVELS
+	default 2 if SPINNER_CLOOP_TURN_PULSE_TIMER
 
 endif # SPINNER_CLOOP
 

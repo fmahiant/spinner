@@ -2,15 +2,22 @@
 # SPDX-License-Identifier: Apache-2.0
 
 description: |
-  Halls sensor driver for STM32 microcontrollers.
+  3 Hall sensors (120 deg) on an STM32 timer supporting the Hall interface
+  (TI1 XOR of CH1, CH2, CH3), e.g. the Hall/encoder connector of a power
+  stage.
 
-  The halls device is expected to be a children of any STM32 timer supporting
-  the HALLS interface. Example usage:
+  Only the wiring is described here: the Hall angles are calibrated at the
+  first start and stored with the motor configuration (fb/hall1..6), and
+  the feedback is selected at run time ("config set fb/type halls").
+
+  The node is a child of the timer. The same timer may also have an
+  "st,stm32-encoder" node on the same pins: the feedback in use configures
+  the timer when it starts. Example:
 
       &timers2 {
         status = "okay";
 
-        feedback: feedback {
+        halls: halls {
             compatible = "st,stm32-halls";
 
             pinctrl-0 = <&tim2_ch1_pa15 &tim2_ch2_pb3 &tim2_ch3_pb10>;
@@ -19,7 +26,6 @@ description: |
             h1-gpios = <&gpioa 15 0>;
             h2-gpios = <&gpiob 3 0>;
             h3-gpios = <&gpiob 10 0>;
-            phase-shift = <60>;
         };
       };
 
@@ -37,24 +43,14 @@ properties:
   h1-gpios:
     type: phandle-array
     required: true
-    description: |
-      H1 GPIO
+    description: H1 GPIO (timer CH1 pin), read to get the Hall state.
 
   h2-gpios:
     type: phandle-array
     required: true
-    description: |
-      H2 GPIO
+    description: H2 GPIO (timer CH2 pin).
 
   h3-gpios:
     type: phandle-array
     required: true
-    description: |
-      H3 GPIO
-
-  phase-shift:
-    type: int
-    default: 0
-    description: |
-      Phase shift between the low to high transition of signal H1 and the
-      maximum of the Bemf induced on phase A.
+    description: H3 GPIO (timer CH3 pin).

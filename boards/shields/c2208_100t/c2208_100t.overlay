@@ -1,13 +1,16 @@
 /*
  * SPDX-License-Identifier: Apache-2.0
  *
- * C2208-100T gimbal motor with an integrated AS5600 magnetic encoder,
- * used through its 3-wire connector: VCC, GND, OUT (analog output).
+ * Analog angle sensor input for the C2208-100T gimbal motor, which has an
+ * integrated AS5600 magnetic encoder used through its 3-wire connector:
+ * VCC, GND, OUT (analog output).
  *
- * The feedback node of the board / power stage is replaced by the analog
- * encoder feedback; OUT is converted by the current sampling ADC with the
- * phase currents (aux-channel, see boards/<board>.overlay). List this shield
- * after the power stage shield, e.g.:
+ * This shield only describes the wiring: OUT is converted by the current
+ * sampling ADC with the phase currents (aux-channel, see
+ * boards/<board>.overlay), and the analog encoder feedback becomes
+ * available. The motor itself (pole pairs, sensor output range, tuning) is
+ * part of the stored motor configuration: see motors/c2208_100t.cfg. List
+ * this shield after the power stage shield, e.g.:
  *
  *   west build -b nucleo_g431rb spinner -- "-DSHIELD=ihm16m1;c2208_100t"
  *
@@ -16,41 +19,15 @@
  * overlay. A bad VCC contact froze OUT at a constant level on the bench:
  * check that OUT moves when turning the shaft.
  *
- * The AS5600 keeps its default configuration (no I2C): analog output over
- * the full range, slow filter 16x. Its lag is compensated with latency-us
- * (to be tuned on the bench). If SDA/SCL are available, the I2C driver
- * (spinner,as5600-feedback) can configure a faster filter instead.
- *
- * Motor data: no datasheet found. Retailer listings give 120 Kv only.
- * 12N14P (7 pole pairs) is the usual 2208 gimbal layout, to be confirmed:
- * the encoder alignment checks it and stops in "align-failed" if wrong.
- * Add phase-resistance-mohm / phase-inductance-uh once measured (phase =
- * half the line-to-line value) to get current gains from the motor model.
+ * The AS5600 keeps its default configuration (no I2C): analog output, slow
+ * filter 16x. Its lag is compensated with fb/latency_us. If SDA/SCL are
+ * available, the I2C driver (spinner,as5600-feedback) can configure a
+ * faster filter instead.
  */
 
-/delete-node/ &feedback;
-
 / {
-	motor: motor {
-		compatible = "spinner,motor";
-		/* TO BE CONFIRMED (count magnets / 2), checked by alignment */
-		pole-pairs = <7>;
-	};
-
-	feedback: feedback {
+	analog_encoder: analog-encoder {
 		compatible = "spinner,analog-encoder-feedback";
-		motor = <&motor>;
 		currsmp = <&currsmp>;
-		/* measured on the bench (scope, 3.3 V supply): OUT spans
-		 * 0.6 V .. 3.2 V over one turn, i.e. 182..970 per mille of the
-		 * 3.3 V ADC range (not the AS5600 0..100 % default)
-		 */
-		output-range-permille = <182 970>;
-		/* with 16x oversampling (aux-oversampling): speed estimate noise
-		 * 0.5 / 3.0 / 11.3 rpm rms at 300 / 1000 / 2000 rad/s; 1000
-		 * follows the low speed stick-slip well enough for the speed loop
-		 * (c2208_100t.conf)
-		 */
-		pll-bandwidth = <1000>;
 	};
 };

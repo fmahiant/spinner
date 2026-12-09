@@ -1,5 +1,10 @@
 # Handoff: sensorless FOC on P-NUCLEO-IHM03 (from claude.ai session, 2026-11-19)
 
+> **Note (2026-12-05):** the motor node, the motor shields and the Kconfig
+> gains described below were replaced by the stored motor configuration
+> (`config` shell command, settings over ZMS): see `motors/README.md`. The
+> GBM2804H-100T and C2208-100T values now live in `motors/*.cfg`.
+
 ## Goal
 Develop the Spinner (Zephyr FOC firmware) drive further on the **P-NUCLEO-IHM03** kit,
 moving towards **sensorless FOC**.

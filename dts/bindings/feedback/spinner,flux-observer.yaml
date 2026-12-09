@@ -17,76 +17,16 @@ description: |
   set by the current loop reference) -> closed loop once the PLL speed matches
   the forced speed, with a smooth angle hand-over.
 
-  The motor electrical model (resistance, inductance, flux linkage) comes
-  from the motor node, the current scale from the current sampling node
-  (full-scale-current-ma). Only observer tuning is set here. Example:
+  It needs no hardware besides current sampling (full-scale-current-ma): the
+  node only makes the feedback available. The motor model (motor/rs,
+  motor/ls, motor/flux) and the observer tuning (obs/...) are part of the
+  motor configuration; it is selected at run time ("config set fb/type
+  sensorless"). Example:
 
-      feedback: feedback {
+      sensorless: sensorless {
         compatible = "spinner,flux-observer";
-        motor = <&motor>;
       };
 
 compatible: "spinner,flux-observer"
 
 include: base.yaml
-
-properties:
-  motor:
-    type: phandle
-    required: true
-    description: |
-      Motor node ("spinner,motor"). It must provide phase-resistance-mohm,
-      phase-inductance-uh and flux-linkage-uwb.
-
-  vbus-mv:
-    type: int
-    description: |
-      Fallback DC bus voltage (mV), used to convert normalized voltages into
-      volts when the bus voltage is not measured (currsmp without
-      vbus-channel). Required in that case.
-
-  observer-bandwidth:
-    type: int
-    default: 1000
-    description: |
-      Observer convergence rate (rad/s). The observer gain is computed as
-      gamma = bandwidth / lambda^2.
-
-  pll-bandwidth:
-    type: int
-    default: 300
-    description: PLL natural frequency (rad/s), damping is 0.707.
-
-  align-ms:
-    type: int
-    default: 500
-    description: Duration of the rotor alignment phase (ms).
-
-  ramp-ms:
-    type: int
-    default: 1500
-    description: Duration of the open-loop (I/f) speed ramp (ms).
-
-  ramp-speed-dhz:
-    type: int
-    default: 500
-    description: |
-      Electrical speed at the end of the open-loop ramp (0.1 Hz units).
-      Default: 50 Hz electrical, i.e. ~430 rpm on a 7 pole pair motor.
-
-  lock-ms:
-    type: int
-    default: 100
-    description: |
-      Time the PLL speed must stay within lock-tolerance-pct of the forced
-      speed before handing over to the observer (ms).
-
-  lock-tolerance-pct:
-    type: int
-    default: 20
-    description: Speed match tolerance for the hand-over (% of forced speed).
-
-  blend-ms:
-    type: int
-    default: 50
-    description: Duration of the forced -> observer angle blending (ms).

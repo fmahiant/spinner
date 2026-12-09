@@ -1,0 +1,37 @@
+# SPDX-License-Identifier: Apache-2.0
+
+menuconfig SPINNER_CONFIG
+	bool "Motor configuration (stored)"
+	select FLASH
+	select FLASH_MAP
+	select ZMS
+	# saving all values rewrites the unchanged ones: skip them
+	imply ZMS_NO_DOUBLE_WRITE
+	select SETTINGS
+	# settings backend: ZMS is the default choice once ZMS is enabled
+	help
+	  Motor model, feedback selection and settings, control tuning, kept
+	  in RAM and stored in the flash storage partition with the settings
+	  subsystem (ZMS backend). Devicetree only describes the hardware.
+
+if SPINNER_CONFIG
+
+config SPINNER_CONFIG_SHELL
+	bool "Configuration shell"
+	default y
+	depends on SHELL
+	help
+	  "config" shell command: show, set, save, load and reset values.
+
+config SPINNER_CONFIG_INIT_PRIORITY
+	int "Init priority (APPLICATION level)"
+	default 80
+	help
+	  Loads the stored values. Must run before the current loop init
+	  (CONFIG_APPLICATION_INIT_PRIORITY).
+
+module = SPINNER_CONFIG
+module-str = SPINNER_CONFIG
+source "subsys/logging/Kconfig.template.log_config"
+
+endif # SPINNER_CONFIG

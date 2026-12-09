@@ -26,7 +26,20 @@
 	vbus-scale-mv = <(3300 * 16)>;
 };
 
-&feedback {
+&halls {
 	pinctrl-0 = <&tim2_ch1_pa15 &tim2_ch2_pb3 &tim2_ch3_pb10>;
 	pinctrl-names = "default";
+};
+
+&encoder {
+	pinctrl-0 = <&tim2_ch1_pa15 &tim2_ch2_pb3>;
+	pinctrl-names = "default";
+};
+
+/*
+ * Turn pulse edges timed by TIM6 (basic timer, no pins), from the predicted
+ * crossing: jitter well below one PWM period.
+ */
+&turn_pulse {
+	timer = <&timers6>;
 };

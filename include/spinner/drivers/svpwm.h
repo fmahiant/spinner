@@ -11,6 +11,7 @@
 #define _SPINNER_DRIVERS_SVPWM_H_
 
 #include <zephyr/device.h>
+#include <zephyr/sys/util.h>
 #include <zephyr/types.h>
 
 /**
@@ -19,6 +20,18 @@
  * @{
  */
 
+/**
+ * @name Fault flags (svpwm_get_faults())
+ * @{
+ */
+/** Outputs disabled by hardware (break), until the next svpwm_start(). */
+#define SVPWM_FAULT_OUTPUTS_OFF BIT(0)
+/** Break input 1 was active. */
+#define SVPWM_FAULT_BREAK BIT(1)
+/** Break input 2 was active. */
+#define SVPWM_FAULT_BREAK2 BIT(2)
+/** @} */
+
 /** @cond INTERNAL_HIDDEN */
 
 struct svpwm_driver_api {
@@ -26,6 +39,7 @@ struct svpwm_driver_api {
 	void (*stop)(const struct device *dev);
 	void (*set_phase_voltages)(const struct device *dev, float v_alpha,
 				   float v_beta);
+	uint32_t (*get_faults)(const struct device *dev);
 };
 
 /** @endcond */
@@ -70,6 +84,31 @@ static inline void svpwm_set_phase_voltages(const struct device *dev,
 	const struct svpwm_driver_api *api = dev->api;
 
 	api->set_phase_voltages(dev, v_alpha, v_beta);
+}
+
+/**
+ * @brief Get hardware faults since svpwm_start().
+ *
+ * A power stage protection (over-current, under-voltage, thermal...) wired
+ * to a break input turns the outputs off by hardware: the motor gets no
+ * voltage, whatever is commanded, until the next svpwm_start().
+ *
+ * @note Cheap enough to call on every regulation cycle.
+ *
+ * @param[in] dev SV-PWM device.
+ *
+ * @return 0 while the outputs are enabled, else SVPWM_FAULT_* flags
+ * (SVPWM_FAULT_OUTPUTS_OFF and the break input(s) that were active).
+ */
+static inline uint32_t svpwm_get_faults(const struct device *dev)
+{
+	const struct svpwm_driver_api *api = dev->api;
+
+	if (api->get_faults == NULL) {
+		return 0U;
+	}
+
+	return api->get_faults(dev);
 }
 
 /** @} */

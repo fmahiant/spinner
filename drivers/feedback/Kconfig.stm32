@@ -6,9 +6,30 @@ config SPINNER_FEEDBACK_HALLS_STM32
 	depends on SOC_FAMILY_STM32
 	default y
 	depends on DT_HAS_ST_STM32_HALLS_ENABLED
+	# regulation rate is taken from the SV-PWM frequency
+	depends on SPINNER_SVPWM_STM32
 	select USE_STM32_LL_TIM
+	select SPINNER_UTILS_STM32
+	# calibration: arm_sin_cos_f32()
+	select CMSIS_DSP
+	select CMSIS_DSP_TABLES_ARM_SIN_COS_F32
 	help
-	  Enable halls driver for STM32 SoCs
+	  Enable feedback from 3 Hall sensors, STM32 timer in Hall interface
+	  mode, with an automatic calibration of the Hall angles.
+
+config SPINNER_FEEDBACK_ENCODER_STM32
+	bool "STM32 A/B encoder feedback driver"
+	depends on SOC_FAMILY_STM32
+	default y
+	depends on DT_HAS_ST_STM32_ENCODER_ENABLED
+	# regulation rate is taken from the SV-PWM frequency
+	depends on SPINNER_SVPWM_STM32
+	select USE_STM32_LL_TIM
+	select SPINNER_UTILS_STM32
+	help
+	  Enable feedback from an incremental A/B (quadrature) encoder, STM32
+	  timer in encoder mode, with a tracking PLL and an alignment at the
+	  first start.
 
 config SPINNER_FEEDBACK_FLUX_OBSERVER
 	bool "Sensorless flux observer feedback driver"
@@ -16,6 +37,9 @@ config SPINNER_FEEDBACK_FLUX_OBSERVER
 	depends on DT_HAS_SPINNER_FLUX_OBSERVER_ENABLED
 	# regulation rate is taken from the SV-PWM frequency
 	depends on SPINNER_SVPWM_STM32
+	select CMSIS_DSP
+	select CMSIS_DSP_TABLES_ARM_SIN_COS_F32
 	help
 	  Enable sensorless feedback based on a non-linear flux observer and a
-	  PLL, including an align + I/f open-loop startup sequence.
+	  PLL, including an align + I/f open-loop startup sequence. It can
+	  also run next to a sensor and take over above a speed (fb/hs_type).

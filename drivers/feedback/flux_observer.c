@@ -3,6 +3,13 @@
  *
  * Sensorless feedback: non-linear flux observer + PLL + startup sequencer.
  *
+ * Hybrid operation (fb/hs_type sensorless, with a sensor as fb/type): the
+ * startup sequence is replaced by tracking. The control loop gives the
+ * sensor angle and speed on every cycle (feedback_set_reference()); the
+ * observer starts from them, runs on its own, and is valid once it agrees
+ * with the sensor during obs/lock_ms. The loop then blends from the sensor
+ * to the observer above a speed.
+ *
  * References:
  * - R. Ortega, L. Praly, A. Astolfi, J. Lee, K. Nam, "Estimation of rotor
  *   position and speed of permanent magnet synchronous motors with
@@ -20,6 +27,9 @@
 #include <zephyr/logging/log.h>
 #include <zephyr/sys/util.h>
 
+#include <arm_math.h>
+
+#include <spinner/config.h>
 #include <spinner/drivers/feedback.h>
 
 LOG_MODULE_REGISTER(flux_observer, CONFIG_SPINNER_FEEDBACK_LOG_LEVEL);
@@ -31,6 +41,7 @@ LOG_MODULE_REGISTER(flux_observer, CONFIG_SPINNER_FEEDBACK_LOG_LEVEL);
 #define PI_F 3.14159265358979f
 #define TWO_PI_F (2.0f * PI_F)
 #define RAD_TO_DEG (180.0f / PI_F)
+#define DEG_TO_RAD (PI_F / 180.0f)
 
 /** Regulation (observer) rate: one regulation per PWM period. */
 #define F_REG ((float)CONFIG_SPINNER_SVPWM_STM32_PWM_FREQ)
@@ -41,6 +52,11 @@ LOG_MODULE_REGISTER(flux_observer, CONFIG_SPINNER_FEEDBACK_LOG_LEVEL);
 
 /** Lost lock: PLL speed below this fraction of ramp speed during lock-ms. */
 #define LOST_LOCK_RATIO 0.3f
+
+/** Tracking: filtered angle agreement with the reference for lock (rad). */
+#define TRACK_ANGLE_TOL (30.0f * DEG_TO_RAD)
+/** Tracking: restart from the reference beyond this filtered error (rad). */
+#define TRACK_RESEED (60.0f * DEG_TO_RAD)
 
 enum flux_observer_state {
 	/** Fixed angle, rotor is pulled to the forced angle. */
@@ -53,9 +69,14 @@ enum flux_observer_state {
 	STATE_BLEND,
 	/** Observer angle. */
 	STATE_CLOSED,
+	/** Hybrid: observer runs next to the sensor, not (yet) in agreement. */
+	STATE_TRACK,
+	/** Hybrid: observer agrees with the sensor (valid). */
+	STATE_TRACK_LOCKED,
 };
 
-struct flux_observer_config {
+/** Settings, computed from the configuration at each start. */
+struct flux_observer_params {
 	/* motor (SI units) */
 	float r;
 	float l;
@@ -76,9 +97,18 @@ struct flux_observer_config {
 	float ramp_omega;
 	float ramp_acc;
 	float lock_tol;
+	/* hybrid: agreement filter coefficient (per cycle) */
+	float track_k;
+};
+
+struct flux_observer_config {
+	/* current full scale (A), 0 if unknown */
+	float i_scale;
 };
 
 struct flux_observer_data {
+	struct flux_observer_params p;
+	float pll_wn;
 	enum flux_observer_state state;
 	uint32_t ticks;
 	/* observer state (flux, Wb) */
@@ -96,6 +126,15 @@ struct flux_observer_data {
 	float blend;
 	/* output angle (rad, 0..2pi) */
 	float theta;
+	/* hybrid: tracking a sensor instead of the startup sequence */
+	bool track;
+	bool seeded;
+	bool ref_valid;
+	float ref_theta;
+	float ref_omega;
+	/* filtered angle (rad) and speed (rad/s) errors to the reference */
+	float e_angle;
+	float e_speed;
 };
 
 /** Wrap angle to [-pi, pi). */
@@ -124,7 +163,7 @@ static inline float wrap_2pi(float a)
 	return a;
 }
 
-static void observer_step(const struct flux_observer_config *config,
+static void observer_step(const struct flux_observer_params *config,
 			  struct flux_observer_data *data,
 			  const struct feedback_input *in)
 {
@@ -157,7 +196,7 @@ static void observer_step(const struct flux_observer_config *config,
 	data->theta_obs = atan2f(eta_b, eta_a);
 }
 
-static void pll_step(const struct flux_observer_config *config,
+static void pll_step(const struct flux_observer_params *config,
 		     struct flux_observer_data *data)
 {
 	float e;
@@ -169,7 +208,7 @@ static void pll_step(const struct flux_observer_config *config,
 		data->theta_pll + (data->omega_pll + config->pll_kp * e) * T_REG);
 }
 
-static void observer_reset(const struct flux_observer_config *config,
+static void observer_reset(const struct flux_observer_params *config,
 			   struct flux_observer_data *data)
 {
 	/* start from rotor aligned at 0 (avoids observer singularity at 0) */
@@ -200,7 +239,7 @@ static inline float forced_eangle(const struct flux_observer_data *data)
 	return data->theta_f - PI_F / 2.0f;
 }
 
-static void startup_step(const struct flux_observer_config *config,
+static void startup_step(const struct flux_observer_params *config,
 			 struct flux_observer_data *data)
 {
 	float theta_ol;
@@ -275,6 +314,86 @@ static void startup_step(const struct flux_observer_config *config,
 	}
 }
 
+/** Hybrid: restart the observer and PLL from the reference. */
+static void track_seed(const struct flux_observer_params *config,
+		       struct flux_observer_data *data,
+		       const struct feedback_input *in)
+{
+	float s, c;
+
+	arm_sin_cos_f32(data->ref_theta * RAD_TO_DEG, &s, &c);
+
+	/* x = L i + lambda (cos, sin): rotor flux along the reference */
+	data->x_alpha = config->l * in->i_alpha * config->i_scale +
+			config->lambda * c;
+	data->x_beta = config->l * in->i_beta * config->i_scale +
+		       config->lambda * s;
+	data->theta_obs = data->ref_theta;
+	data->theta_pll = data->ref_theta;
+	data->omega_pll = data->ref_omega;
+	data->seeded = true;
+	data->state = STATE_TRACK;
+	data->ticks = 0U;
+	data->e_angle = 0.0f;
+	data->e_speed = 0.0f;
+}
+
+/** Hybrid: run the observer next to the sensor and check agreement. */
+static void track_step(const struct flux_observer_params *config,
+		       struct flux_observer_data *data,
+		       const struct feedback_input *in)
+{
+	float e_angle, e_speed;
+
+	if (!data->ref_valid) {
+		/* sensor aligning/calibrating: nothing to start from */
+		data->seeded = false;
+		data->state = STATE_TRACK;
+		data->ticks = 0U;
+		data->theta = data->ref_theta;
+		return;
+	}
+
+	if (!data->seeded) {
+		track_seed(config, data, in);
+	}
+
+	observer_step(config, data, in);
+	pll_step(config, data);
+	data->theta = data->theta_pll;
+
+	/*
+	 * Errors are low-pass filtered (~lock_ms / 4): the sensor may have
+	 * errors that vary over a turn (e.g. analog output nonlinearity, times
+	 * the pole pairs), which the observer rightly does not follow.
+	 */
+	data->e_angle += config->track_k *
+			 (wrap_pi(data->theta_pll - data->ref_theta) -
+			  data->e_angle);
+	data->e_speed += config->track_k *
+			 ((data->omega_pll - data->ref_omega) - data->e_speed);
+	e_angle = fabsf(data->e_angle);
+	e_speed = fabsf(data->e_speed);
+
+	if (e_angle > TRACK_RESEED) {
+		/* diverged (e.g. too slow for the observer) */
+		track_seed(config, data, in);
+		return;
+	}
+
+	/* no agreement at standstill (relative tolerance): never valid there */
+	if ((e_angle <= TRACK_ANGLE_TOL) &&
+	    (e_speed <= config->lock_tol * fabsf(data->ref_omega))) {
+		if ((data->state == STATE_TRACK) &&
+		    (++data->ticks >= config->lock_ticks)) {
+			data->state = STATE_TRACK_LOCKED;
+		}
+	} else {
+		data->state = STATE_TRACK;
+		data->ticks = 0U;
+	}
+}
+
 /*******************************************************************************
  * API
  ******************************************************************************/
@@ -302,6 +421,8 @@ static const char *flux_observer_get_state_name(const struct device *dev)
 		[STATE_WAIT_LOCK] = "wait-lock",
 		[STATE_BLEND] = "blend",
 		[STATE_CLOSED] = "closed",
+		[STATE_TRACK] = "track",
+		[STATE_TRACK_LOCKED] = "locked",
 	};
 	struct flux_observer_data *data = dev->data;
 	enum flux_observer_state state = data->state;
@@ -323,14 +444,33 @@ static bool flux_observer_is_valid(const struct device *dev)
 	 * over to outer loops here avoids applying the startup current as
 	 * torque during the whole blend.
 	 */
-	return data->state >= STATE_BLEND;
+	if (data->track) {
+		return data->state == STATE_TRACK_LOCKED;
+	}
+
+	return (data->state >= STATE_BLEND) && (data->state <= STATE_CLOSED);
+}
+
+static void flux_observer_set_reference(const struct device *dev,
+					float eangle, float speed, bool valid)
+{
+	struct flux_observer_data *data = dev->data;
+
+	data->ref_theta = wrap_2pi(eangle * DEG_TO_RAD);
+	data->ref_omega = speed * TWO_PI_F;
+	data->ref_valid = valid;
 }
 
 static void flux_observer_update(const struct device *dev,
 				 const struct feedback_input *in)
 {
-	const struct flux_observer_config *config = dev->config;
 	struct flux_observer_data *data = dev->data;
+	const struct flux_observer_params *config = &data->p;
+
+	if (data->track) {
+		track_step(config, data, in);
+		return;
+	}
 
 	/* observer + PLL run in all states so they are converged at hand-over */
 	if (data->state != STATE_ALIGN) {
@@ -341,23 +481,115 @@ static void flux_observer_update(const struct device *dev,
 	startup_step(config, data);
 }
 
-static void flux_observer_reset(const struct device *dev)
+#define MS_TO_TICKS(ms) MAX(1U, (uint32_t)((ms) * 1e-3f * F_REG))
+
+static void pll_set(struct flux_observer_data *data, float wn)
+{
+	data->pll_wn = wn;
+	data->p.pll_kp = 2.0f * PLL_ZETA * wn;
+	data->p.pll_ki = wn * wn;
+}
+
+static int flux_observer_reset(const struct device *dev)
 {
 	const struct flux_observer_config *config = dev->config;
 	struct flux_observer_data *data = dev->data;
+	struct flux_observer_params *p = &data->p;
+	const float lambda = spinner_cfg.motor.flux * 1e-3f;
+	const float ramp_omega = spinner_cfg.obs.ramp_hz * TWO_PI_F;
+
+	if ((spinner_cfg.motor.rs <= 0.0f) || (spinner_cfg.motor.ls <= 0.0f) ||
+	    (lambda <= 0.0f)) {
+		LOG_ERR("Sensorless needs motor/rs, motor/ls and motor/flux");
+		return -EINVAL;
+	}
+
+	if (config->i_scale <= 0.0f) {
+		LOG_ERR("Sensorless needs currsmp full-scale-current-ma");
+		return -EINVAL;
+	}
+
+	p->r = spinner_cfg.motor.rs;
+	p->l = spinner_cfg.motor.ls * 1e-3f;
+	p->lambda = lambda;
+	p->i_scale = config->i_scale;
+	p->v_bus_fallback = spinner_cfg.cloop.vbus;
+	p->gamma_half = 0.5f * spinner_cfg.obs.bw / (lambda * lambda);
+	p->align_ticks = MS_TO_TICKS(spinner_cfg.fb.align_ms);
+	p->lock_ticks = MS_TO_TICKS(spinner_cfg.obs.lock_ms);
+	p->blend_ticks = MS_TO_TICKS(spinner_cfg.obs.blend_ms);
+	p->ramp_omega = ramp_omega;
+	p->ramp_acc = ramp_omega / (spinner_cfg.obs.ramp_ms * 1e-3f);
+	p->lock_tol = spinner_cfg.obs.lock_tol * 0.01f;
+	p->track_k = MIN(1.0f, 4.0f / (float)p->lock_ticks);
+	pll_set(data, spinner_cfg.fb.pll_bw);
+
+	LOG_DBG("R=%d mOhm L=%d uH lambda=%d uWb, f_reg=%d Hz",
+		(int)(p->r * 1e3f), (int)(p->l * 1e6f), (int)(p->lambda * 1e6f),
+		(int)F_REG);
+
+	/* hybrid: high speed feedback next to a sensor */
+	data->track = (spinner_cfg_fb_hs_type() == SPINNER_FB_SENSORLESS) &&
+		      (spinner_cfg_fb_type() != SPINNER_FB_SENSORLESS);
 
 	startup_reset(data);
-	observer_reset(config, data);
+	observer_reset(p, data);
 	data->theta = wrap_2pi(forced_eangle(data));
+
+	if (data->track) {
+		data->state = STATE_TRACK;
+		data->seeded = false;
+		data->ref_valid = false;
+		data->ref_theta = 0.0f;
+		data->ref_omega = 0.0f;
+		data->theta = 0.0f;
+	}
+
+	return 0;
+}
+
+static int flux_observer_get_param(const struct device *dev,
+				   enum feedback_param param, float *val)
+{
+	struct flux_observer_data *data = dev->data;
+
+	if (param != FEEDBACK_PARAM_PLL_BW) {
+		return -ENOTSUP;
+	}
+
+	*val = data->pll_wn;
+
+	return 0;
+}
+
+static int flux_observer_set_param(const struct device *dev,
+				   enum feedback_param param, float val)
+{
+	struct flux_observer_data *data = dev->data;
+
+	if (param != FEEDBACK_PARAM_PLL_BW) {
+		return -ENOTSUP;
+	}
+
+	if (!(val >= 10.0f) || (val > 0.05f * TWO_PI_F * F_REG)) {
+		return -EINVAL;
+	}
+
+	pll_set(data, val);
+
+	return 0;
 }
 
 static const struct feedback_driver_api flux_observer_driver_api = {
+	.get_param = flux_observer_get_param,
+	.set_param = flux_observer_set_param,
 	.get_eangle = flux_observer_get_eangle,
 	.get_speed = flux_observer_get_speed,
 	.update = flux_observer_update,
 	.reset = flux_observer_reset,
 	.get_state_name = flux_observer_get_state_name,
 	.is_valid = flux_observer_is_valid,
+	.set_reference = flux_observer_set_reference,
 };
 
 /*******************************************************************************
@@ -366,65 +598,25 @@ static const struct feedback_driver_api flux_observer_driver_api = {
 
 static int flux_observer_init(const struct device *dev)
 {
-	const struct flux_observer_config *config = dev->config;
+	struct flux_observer_data *data = dev->data;
 
-	ARG_UNUSED(config); /* only used when debug logging is enabled */
-
-	LOG_DBG("R=%d mOhm L=%d uH lambda=%d uWb, f_reg=%d Hz",
-		(int)(config->r * 1e3f), (int)(config->l * 1e6f),
-		(int)(config->lambda * 1e6f), (int)F_REG);
-
-	flux_observer_reset(dev);
+	/* settings come from the configuration at each start */
+	data->state = STATE_ALIGN;
+	data->theta = 0.0f;
 
 	return 0;
 }
 
-#define MS_TO_TICKS(ms) MAX(1U, (uint32_t)((uint64_t)(ms) * \
-				CONFIG_SPINNER_SVPWM_STM32_PWM_FREQ / 1000U))
-
-#define MOTOR(n) DT_INST_PHANDLE(n, motor)
 #define CURRSMP_NODE DT_NODELABEL(currsmp)
-#define LAMBDA(n) (DT_PROP_OR(MOTOR(n), flux_linkage_uwb, 1) * 1e-6f)
-#define PLL_WN(n) ((float)DT_INST_PROP(n, pll_bandwidth))
-#define RAMP_OMEGA(n) (DT_INST_PROP(n, ramp_speed_dhz) * 0.1f * TWO_PI_F)
 
 #define FLUX_OBSERVER_DEFINE(n)                                                \
-	BUILD_ASSERT(DT_NODE_HAS_PROP(MOTOR(n), phase_resistance_mohm) &&      \
-		     DT_NODE_HAS_PROP(MOTOR(n), phase_inductance_uh) &&        \
-		     DT_NODE_HAS_PROP(MOTOR(n), flux_linkage_uwb),             \
-		     "motor needs phase-resistance-mohm, "                     \
-		     "phase-inductance-uh and flux-linkage-uwb");              \
-	BUILD_ASSERT(DT_PROP_OR(MOTOR(n), flux_linkage_uwb, 0) > 0,            \
-		     "flux-linkage-uwb must be > 0");                          \
-	BUILD_ASSERT(DT_NODE_HAS_PROP(CURRSMP_NODE, full_scale_current_ma),    \
-		     "currsmp needs full-scale-current-ma");                   \
-	BUILD_ASSERT(DT_INST_PROP(n, ramp_ms) > 0, "ramp-ms must be > 0");     \
-	BUILD_ASSERT(DT_INST_NODE_HAS_PROP(n, vbus_mv) ||                      \
-		     DT_NODE_HAS_PROP(DT_NODELABEL(currsmp), vbus_channel),    \
-		     "vbus-mv is required without bus voltage sampling");      \
-                                                                               \
 	static const struct flux_observer_config flux_observer_config_##n = {  \
-		.r = DT_PROP_OR(MOTOR(n), phase_resistance_mohm, 0) * 1e-3f,   \
-		.l = DT_PROP_OR(MOTOR(n), phase_inductance_uh, 0) * 1e-6f,     \
-		.lambda = LAMBDA(n),                                           \
 		.i_scale = DT_PROP_OR(CURRSMP_NODE, full_scale_current_ma, 0) * \
 			   1e-3f,                                              \
-		.v_bus_fallback = DT_INST_PROP_OR(n, vbus_mv, 0) * 1e-3f,      \
-		.gamma_half = 0.5f * DT_INST_PROP(n, observer_bandwidth) /    \
-			      (LAMBDA(n) * LAMBDA(n)),                         \
-		.pll_kp = 2.0f * PLL_ZETA * PLL_WN(n),                         \
-		.pll_ki = PLL_WN(n) * PLL_WN(n),                               \
-		.align_ticks = MS_TO_TICKS(DT_INST_PROP(n, align_ms)),         \
-		.lock_ticks = MS_TO_TICKS(DT_INST_PROP(n, lock_ms)),           \
-		.blend_ticks = MS_TO_TICKS(DT_INST_PROP(n, blend_ms)),         \
-		.ramp_omega = RAMP_OMEGA(n),                                   \
-		.ramp_acc = RAMP_OMEGA(n) /                                    \
-			    (DT_INST_PROP(n, ramp_ms) * 1e-3f),                \
-		.lock_tol = DT_INST_PROP(n, lock_tolerance_pct) * 0.01f,       \
 	};                                                                     \
-                                                                               \
+                                                                              \
 	static struct flux_observer_data flux_observer_data_##n;               \
-                                                                               \
+                                                                              \
 	DEVICE_DT_INST_DEFINE(n, flux_observer_init, NULL,                     \
 			      &flux_observer_data_##n,                         \
 			      &flux_observer_config_##n, POST_KERNEL,          \

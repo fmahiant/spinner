@@ -38,6 +38,8 @@ struct svpwm_stm32_config {
 struct svpwm_stm32_data {
 	uint32_t period;
 	svm_t svm;
+	/* outputs were enabled by svpwm_start() */
+	bool started;
 };
 
 /*******************************************************************************
@@ -75,8 +77,13 @@ static void svpwm_stm32_start(const struct device *dev)
 	/* configure timer OC for ADC trigger */
 	LL_TIM_CC_EnableChannel(config->timer, LL_TIM_CHANNEL_CH4);
 
-	/* start timer */
+	/* break events of a previous run (svpwm_get_faults()) */
+	LL_TIM_ClearFlag_BRK(config->timer);
+	LL_TIM_ClearFlag_BRK2(config->timer);
+
+	/* start timer (MOE stays cleared if a break input is still active) */
 	LL_TIM_EnableAllOutputs(config->timer);
+	data->started = true;
 
 	LL_TIM_EnableCounter(config->timer);
 }
@@ -84,6 +91,9 @@ static void svpwm_stm32_start(const struct device *dev)
 static void svpwm_stm32_stop(const struct device *dev)
 {
 	const struct svpwm_stm32_config *config = dev->config;
+	struct svpwm_stm32_data *data = dev->data;
+
+	data->started = false;
 
 	/* stop timer */
 	LL_TIM_DisableCounter(config->timer);
@@ -130,9 +140,32 @@ static void svpwm_stm32_set_phase_voltages(const struct device *dev,
 	currsmp_set_sector(config->currsmp, data->svm.sector);
 }
 
+static uint32_t svpwm_stm32_get_faults(const struct device *dev)
+{
+	const struct svpwm_stm32_config *config = dev->config;
+	struct svpwm_stm32_data *data = dev->data;
+	uint32_t faults;
+
+	/* a break clears MOE; nothing sets it again before svpwm_start() */
+	if (!data->started || LL_TIM_IsEnabledAllOutputs(config->timer)) {
+		return 0U;
+	}
+
+	faults = SVPWM_FAULT_OUTPUTS_OFF;
+	if (LL_TIM_IsActiveFlag_BRK(config->timer)) {
+		faults |= SVPWM_FAULT_BREAK;
+	}
+	if (LL_TIM_IsActiveFlag_BRK2(config->timer)) {
+		faults |= SVPWM_FAULT_BREAK2;
+	}
+
+	return faults;
+}
+
 static const struct svpwm_driver_api svpwm_stm32_driver_api = {
 	.start = svpwm_stm32_start,
 	.stop = svpwm_stm32_stop,
+	.get_faults = svpwm_stm32_get_faults,
 	.set_phase_voltages = svpwm_stm32_set_phase_voltages,
 };
 

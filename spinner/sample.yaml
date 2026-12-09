@@ -23,13 +23,13 @@ tests:
     extra_args:
       SHIELD=ihm16m1
 
-  spinner.ihm16m1.gbm2804h_100t:
+  spinner.ihm16m1.shell:
     platform_allow:
       - nucleo_g431rb
     integration_platforms:
       - nucleo_g431rb
     extra_args:
-      - SHIELD="ihm16m1;gbm2804h_100t"
+      - SHIELD=ihm16m1
       - EXTRA_CONF_FILE="shell.conf;telemetry.conf"
 
   spinner.ihm16m1.c2208_100t:

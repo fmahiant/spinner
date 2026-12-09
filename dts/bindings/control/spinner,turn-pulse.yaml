@@ -1,0 +1,52 @@
+# SPDX-License-Identifier: Apache-2.0
+
+description: |
+  Once per turn pulse output, with an optional home (0 deg) input.
+
+  While the control loop runs, it follows the rotor mechanical position and
+  drives out-gpios active for pulse/width_us each time the rotor passes
+  pulse/offset (degrees from home), whatever the feedback (encoder,
+  analog/AS5600, Halls, sensorless).
+
+  home-gpios is a dedicated home input (switch, once per turn sensor),
+  used with any feedback. The "pulse home" shell command turns the motor
+  at pulse/home_rpm until its active edge (pulse/home_edge) sets the home
+  position (0 deg), then stops it.
+
+  Only the wiring is described here: offset, width and home settings are
+  part of the stored configuration ("config show pulse/"). Example:
+
+      / {
+        turn_pulse: turn-pulse {
+            compatible = "spinner,turn-pulse";
+            out-gpios = <&gpioc 8 GPIO_ACTIVE_HIGH>;
+            home-gpios = <&gpioc 6 (GPIO_ACTIVE_HIGH | GPIO_PULL_UP)>;
+            timer = <&timers6>;
+        };
+      };
+
+compatible: "spinner,turn-pulse"
+
+include: base.yaml
+
+properties:
+  out-gpios:
+    type: phandle-array
+    required: true
+    description: Pulse output (active level from the flags).
+
+  home-gpios:
+    type: phandle-array
+    description: |
+      Home input (switch, once per turn sensor). Add GPIO_PULL_UP for an
+      open collector or a switch to ground.
+
+  timer:
+    type: phandle
+    description: |
+      Free STM32 timer (a basic timer such as TIM6 is enough) that times
+      the pulse edges. The control loop predicts from the speed when the
+      rotor crosses pulse/offset within the next cycle and starts the timer
+      for that time; its interrupt (zero latency, above the control loop)
+      drives the edges and the pulse width. Without it, the edges follow
+      the control loop cycles: one PWM period of jitter.

@@ -12,6 +12,10 @@
 
 #include <stdbool.h>
 
+#include <zephyr/device.h>
+
+#include <spinner/config.h>
+
 /**
  * @defgroup spinner_lib_control_cloop Current Loop API
  * @ingroup spinner_lib_control
@@ -20,8 +24,37 @@
 
 /**
  * @brief Start current loop.
+ *
+ * The feedback selected by the configuration ("fb/type") is reset with the
+ * configuration values (motor, feedback settings), as well as the current
+ * and speed loop gains. With a high speed feedback ("fb/hs_type"), it is
+ * reset too and takes over from the first above "fb/hs_rpm".
+ *
+ * @retval 0 Success.
+ * @retval -EALREADY Already running.
+ * @retval -ENODEV No feedback selected, or not available on this board.
+ * @retval -EINVAL Configuration incomplete for this feedback (see log).
+ *
+ * On error, cloop_start_failed_fb() tells which feedback failed.
  */
-void cloop_start(void);
+int cloop_start(void);
+
+/**
+ * @brief Feedback device in use (running), else the one selected by the
+ * configuration; NULL if none or not available on this board.
+ */
+const struct device *cloop_get_feedback(void);
+
+/** @brief Feedback type that made the last cloop_start() fail. */
+enum spinner_fb_type cloop_start_failed_fb(void);
+
+/** @brief Whether the loop is running. */
+bool cloop_is_running(void);
+
+/**
+ * @brief Whether the board provides a feedback type (devicetree).
+ */
+bool cloop_feedback_available(enum spinner_fb_type type);
 
 /**
  * @brief Stop current loop.
@@ -40,9 +73,9 @@ void cloop_set_ref(float i_d, float i_q);
  * @brief Set speed reference (speed mode).
  *
  * Switches the loop to speed mode: the i_q reference is computed by a speed
- * PI controller (limited to CONFIG_SPINNER_CLOOP_SPEED_IQ_MAX). While the
- * feedback is not valid (sensorless startup), CONFIG_SPINNER_CLOOP_SPEED_IQ_START
- * is applied instead. Calling cloop_set_ref() returns to torque mode.
+ * PI controller (limited to cloop/iq_max). While the feedback is not valid
+ * (sensorless startup, encoder alignment), cloop/iq_start is applied
+ * instead. Calling cloop_set_ref() returns to torque mode.
  *
  * @note With sensorless feedback, references below the observer hand-over
  * speed are not reachable: the observer loses lock and restarts.
@@ -65,6 +98,11 @@ float cloop_get_vbus(void);
 struct cloop_status {
 	/** Whether the loop is running. */
 	bool running;
+	/**
+	 * Power stage fault that stopped the loop (SVPWM_FAULT_* flags, see
+	 * svpwm_get_faults()), 0 if none. Cleared by the next cloop_start().
+	 */
+	uint32_t fault;
 	/** Measured d/q currents (normalized to current full scale). */
 	float i_d;
 	float i_q;
@@ -74,6 +112,10 @@ struct cloop_status {
 	/** Commanded d/q voltages (normalized to Vbus, before limit). */
 	float v_d;
 	float v_q;
+	/** Feedback type selected by the configuration. */
+	enum spinner_fb_type fb_type;
+	/** The board provides it (else angle/speed/state are not meaningful). */
+	bool fb_present;
 	/** Feedback electrical angle (deg) and speed (feedback units). */
 	float eangle;
 	float speed;
@@ -83,7 +125,7 @@ struct cloop_status {
 	bool has_meas_angle;
 	/** Last measured mechanical angle (deg, 0..360), raw sensor. */
 	float meas_angle;
-	/** Current PI gains computed from the motor model (else Kconfig). */
+	/** Current PI gains computed from the motor model (else cur_kp/ki). */
 	bool gains_from_motor;
 	/** Current PI gains, normalized (fraction of Vbus per full scale
 	 * current error), at the present bus voltage. Ki is per regulation cycle.
@@ -92,6 +134,17 @@ struct cloop_status {
 	float i_ki;
 	/** Feedback state name, NULL if not supported. */
 	const char *fb_state;
+	/** High speed feedback type (SPINNER_FB_NONE: not hybrid). */
+	enum spinner_fb_type hs_type;
+	/** The board provides it. */
+	bool hs_present;
+	/** High speed feedback state name, NULL if not supported/absent. */
+	const char *hs_state;
+	/** Weight of the high speed feedback in the angle/speed (0..1). */
+	float hs_weight;
+	/** High speed feedback own angle (deg el.) and speed (Hz el.). */
+	float hs_eangle;
+	float hs_speed;
 	/** Speed mode enabled (cloop_set_speed()). */
 	bool speed_mode;
 	/** Speed controller active (feedback valid). */
@@ -99,6 +152,8 @@ struct cloop_status {
 	/** Speed target and slew-limited reference (feedback units). */
 	float speed_ref;
 	float speed_ref_ramp;
+	/** Speed mode: voltage limited (speed reference not reachable). */
+	bool v_limited;
 };
 
 /**
@@ -110,53 +165,6 @@ struct cloop_status {
  * @param[out] status Status snapshot.
  */
 void cloop_get_status(struct cloop_status *status);
-
-/** @brief Description of a tunable parameter. */
-struct cloop_param_info {
-	/** Short name (shell). */
-	const char *name;
-	/** Unit. */
-	const char *unit;
-	/** One line description. */
-	const char *help;
-};
-
-/** @brief Number of tunable parameters. */
-unsigned int cloop_param_count(void);
-
-/**
- * @brief Get a tunable parameter description.
- *
- * @param idx Index (< cloop_param_count()).
- * @return Description, NULL if @p idx is out of range.
- */
-const struct cloop_param_info *cloop_param_info(unsigned int idx);
-
-/**
- * @brief Find a tunable parameter by name.
- *
- * @return Index, or -ENOENT.
- */
-int cloop_param_find(const char *name);
-
-/**
- * @brief Read a tunable parameter (live value).
- *
- * @retval 0 Success.
- * @retval -EINVAL Invalid index.
- */
-int cloop_param_get(unsigned int idx, float *val);
-
-/**
- * @brief Change a tunable parameter at run time (also while running).
- *
- * Defaults come from Kconfig/devicetree at boot; changes are not stored.
- *
- * @retval 0 Success.
- * @retval -EINVAL Invalid index or value out of range.
- * @retval -ENOTSUP Parameter not supported (e.g. by the feedback in use).
- */
-int cloop_param_set(unsigned int idx, float val);
 
 #if defined(CONFIG_SPINNER_CLOOP_CAPTURE) || defined(__DOXYGEN__)
 #include <stdint.h>
@@ -190,6 +198,9 @@ struct cloop_capture_sample {
 	float v_bus;
 	/** Measured mechanical angle (deg, 0..360), 0 if not supported. */
 	float meas_angle;
+	/** High speed feedback own angle (deg el., -180..180), weight (0..1). */
+	float hs_eangle;
+	float hs_weight;
 };
 
 /** @brief Capture information. */
@@ -205,6 +216,8 @@ struct cloop_capture_info {
 	float period;
 	/** Feedback provides a measured angle (meas_angle is meaningful). */
 	bool has_meas_angle;
+	/** Hybrid run (hs_eangle, hs_weight are meaningful). */
+	bool has_hs;
 };
 
 /**

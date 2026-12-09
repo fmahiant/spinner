@@ -20,21 +20,40 @@ values: propose it, but don't change firmware unless the user asks.
 ## Variables
 
 Which parts exist depends on the build: `connect` reports the Zephyr board,
-shields and extra conf files. `flux_observer_data_0` exists only with the
-sensorless shield (`gbm2804h_100t`), `capture` only with `telemetry.conf`, and
-the `speed*` fields only with `CONFIG_SPINNER_CLOOP_SPEED`.
+shields and extra conf files. Feedback driver data (`flux_observer_data_0`,
+`halls_stm32_data_0`, `encoder_stm32_data_0`, ...) exists for every feedback
+the board provides; the one in use is `spinner_cfg.fb.type` (`config show
+fb/type`). `capture` exists only with `telemetry.conf`, and the `speed*`
+fields only with `CONFIG_SPINNER_CLOOP_SPEED`.
 
 - `cloop` (lib/control/cloop.c), last regulation cycle, normalized units:
   `running`, `i_d`, `i_q`, `v_d`, `v_q`, references `i_q_ref` and `i_d_ref`,
   `v_bus` (filtered, V), `v_alpha_prev` / `v_beta_prev`, PI controllers
   `pid_i_q` / `pid_i_d` (`Kp`, `Ki`, `state[]`), `v_scale`.
   Speed mode: `speed_mode`, `speed_active`, `speed_from_startup`, and
-  `speed.{ref, ref_ramp, integ, kp, ki, out_max, acc}` (el. Hz).
+  `speed.{ref, ref_ramp, integ, kp, ki, out_max, out_hi, out_lo, acc}`
+  (el. Hz; `out_hi`/`out_lo`: reachable range, measured i_q + margin while
+  voltage limited), `v_limited`, `sat_n` / `iq_sum` (current speed
+  period). `fault`: SVPWM_FAULT_* flags that stopped the loop (power stage
+  trip), 0 if none.
+  Feedback used this cycle: `fb_eangle` (deg el.), `fb_speed` (Hz el.),
+  `fb_valid`; hybrid (`fb/hs_type`): `hs_w` (weight of the observer, 0..1),
+  `hs_lo` / `hs_k` (blend band, el. Hz), `hs_dw` (max weight change/cycle).
 - `flux_observer_data_0` (drivers/feedback/flux_observer.c): `state`
   (startup state machine), `ticks`, `x_alpha` / `x_beta` (flux, Wb),
   `theta_obs`, `theta_pll`, `omega_pll` (rad/s el.; the `obs_speed` alias
   gives Hz el.), `theta_f` / `omega_f` (forced I/f), `blend` (0..1), `theta`.
-  Motor/observer parameters are in `flux_observer_config_0` (flash, read only).
+  Hybrid: `track` (tracking a sensor instead of the startup), `seeded`,
+  `ref_valid`, `ref_theta` (rad), `ref_omega` (rad/s el.); `state` 5 =
+  track, 6 = locked.
+  Observer parameters in use (computed at start from the configuration) are
+  in `flux_observer_data_0.p`.
+- `halls_stm32_data_0`: `state` (calibration / run), `hall` (last state
+  1..6), `eangle`, `speed` (Hz el.), `map.center[]` / `map.bound[]` (deg el.).
+  `encoder_stm32_data_0`: `track` (PLL, alignment), `counts` per turn.
+- Stored configuration (RAM copy): `spinner_cfg` (`motor.*`, `fb.*`, `obs.*`,
+  `cloop.*`, units as in `config show`). Change it with the shell `config`
+  command rather than by writing memory: the shell applies live values safely.
 - Other drivers: `symbols("_data_0|_config_0")`.
 
 The regulation ISR runs at the PWM rate (30 kHz): recordings over SWD

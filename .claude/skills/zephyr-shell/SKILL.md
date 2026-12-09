@@ -76,6 +76,9 @@ motor. Read-only (always fine): `status`, `vbus`, `help`, `stream`,
   (≈0.33 A, IHM16M1 full scale 6.545 A).
 - Always end with `cloop stop`, also on error: `shell_record(..., after=["cloop stop"])`.
 - Anything wrong (timeout, error, fault line) → `shell_cmd(["cloop stop"])` first.
+- `fault: power stage trip` / stream state `fault`: the PWM break turned the
+  outputs off and the loop stopped itself. Find the cause (Vbus dip/rise in
+  a capture, over-current) before `cloop start` again.
 
 ## Spinner `cloop` reference
 
@@ -83,13 +86,41 @@ motor. Read-only (always fine): `status`, `vbus`, `help`, `stream`,
 |---|---|
 | `cloop start` / `stop` | start / stop the current regulation loop |
 | `cloop set <i_q>` | torque mode, i_q target in full-scale units |
-| `cloop speed <rpm>` | speed mode, mechanical rpm (needs `motor` node pole-pairs) |
+| `cloop speed <rpm>` | speed mode, mechanical rpm (needs `motor/pole_pairs`) |
 | `cloop vbus` | DC bus voltage |
-| `cloop status` | currents, voltages, angle, speed, Vbus, feedback state, PI gains |
-| `cloop param [name [value]]` | list / read / set live tuning (`cur_kp`, `cur_ki`, `speed_kp`, `speed_ki`, `speed_iq_max`, `speed_acc`); not stored, Kconfig defaults at boot. Changing gains while running can start a sustained oscillation: watch it, `cloop stop` if needed |
+| `cloop status` | feedback type and state, currents, voltages, angle, speed, Vbus, PI gains; `fault:` line after a power stage trip, `voltage limited` in speed mode |
 | `cloop stream [ms\|off]` | `#t_ms,state,i_d,…` header, then `>` CSV lines (min 10 ms) |
 | `cloop capture now\|arm [N]` | ISR record every N cycles (33 µs at N=1), 512 samples; `arm` triggers on next start/set/speed |
 | `cloop capture status\|dump\|cancel` | `dump`: `#capture…`, header, rows, `#end` |
+
+## Motor configuration (`config`)
+
+The motor is not in the firmware: motor model, feedback type and settings and
+loop tuning are stored in flash (settings over ZMS) and edited with `config`.
+Ready-made command lists for bench motors are in `motors/*.cfg` (send the
+non-comment lines, then `config save`).
+
+| Command | Effect |
+|---|---|
+| `config show [prefix]` | keys, values, units (`[live]`: applied at once, also while running) |
+| `config set <key> <value>` | numbers, or names for `fb/type` (`none`, `sensorless`, `halls`, `encoder`, `analog`, `as5600`) |
+| `config save` / `load` | store in flash / drop unsaved changes (refused while running) |
+| `config reset [prefix]` | defaults in RAM (`config save` to store) |
+
+- Non-live keys are refused while running ("stop the motor first"); they apply
+  at the next `cloop start`.
+- Changing live gains (`cloop/*`, `fb/pll_bw`) while running can start a
+  sustained oscillation: watch it, `cloop stop` if needed.
+- `cloop start` fails with a message when `fb/type` is missing on the board
+  (`cloop status` lists the available ones) or the configuration is
+  incomplete (pole pairs, encoder lines, R/L/flux for sensorless).
+- Hybrid: `fb/hs_type sensorless` (with a sensor in `fb/type`) blends to
+  the observer between `fb/hs_rpm` x (1 - `fb/hs_band`/100) and `fb/hs_rpm`;
+  `cloop status` shows its state (`track`, `locked`) and weight.
+- Halls: the first start without `fb/hall1..6` calibrates them (needs
+  current: `cloop set 0.05` before start). `config save` keeps the result.
+- Never `config save` unless the user asked for it: it overwrites their stored
+  motor setup.
 
 Stream needs `CONFIG_SPINNER_CLOOP_STREAM` (default with the shell), capture
 needs `spinner/telemetry.conf`. At 115200 baud the stream tops out around one

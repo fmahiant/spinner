@@ -13,8 +13,25 @@
 	};
 };
 
-&feedback {
+/* Hall/encoder connector (J3): H1/A, H2/B, H3/Z */
+&halls {
 	h1-gpios = <&st_morpho_header ST_MORPHO_L_17 GPIO_ACTIVE_HIGH>;
 	h2-gpios = <&st_morpho_header ST_MORPHO_R_31 GPIO_ACTIVE_HIGH>;
 	h3-gpios = <&st_morpho_header ST_MORPHO_R_25 GPIO_ACTIVE_HIGH>;
+};
+
+/*
+ * Once per turn pulse output: CN10 pin 22 (PB2). Home input: CN10 pin 12
+ * (PA12), a dedicated input for a home switch or a once per turn sensor,
+ * internal pull-up (switch or open collector to GND: pulse/home_edge
+ * falling). Not CN10 pins 2/4/6 (PC8/PC6/PC7): the shield wires H3/H1/H2
+ * there too, for NUCLEO-F030R8.
+ */
+/ {
+	turn_pulse: turn-pulse {
+		compatible = "spinner,turn-pulse";
+		out-gpios = <&st_morpho_header ST_MORPHO_R_22 GPIO_ACTIVE_HIGH>;
+		home-gpios = <&st_morpho_header ST_MORPHO_R_12
+			      (GPIO_ACTIVE_HIGH | GPIO_PULL_UP)>;
+	};
 };

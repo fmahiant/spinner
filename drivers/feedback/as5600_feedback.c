@@ -25,6 +25,7 @@
 #include <zephyr/sys/byteorder.h>
 #include <zephyr/sys/util.h>
 
+#include <spinner/config.h>
 #include <spinner/drivers/feedback.h>
 
 #include "enc_track.h"
@@ -72,10 +73,6 @@ enum sensor_status {
 
 struct as5600_feedback_config {
 	struct i2c_dt_spec i2c;
-	uint32_t period_us;
-	uint8_t sf;
-	uint8_t fth;
-	struct enc_track_cfg track;
 	k_thread_stack_t *stack;
 	size_t stack_size;
 };
@@ -99,6 +96,13 @@ struct as5600_feedback_data {
 	/* last sample, mechanical angle (deg) */
 	float meas_angle;
 	struct enc_track track;
+	/* tracking parameters in use (from the configuration) */
+	struct enc_track_cfg cfg;
+	float pll_wn;
+	/* sensor settings (from the configuration), applied by the thread */
+	volatile uint32_t period_us;
+	volatile uint8_t conf;
+	volatile bool conf_pending;
 	/* thread */
 	struct k_thread thread;
 	struct k_timer timer;
@@ -151,6 +155,24 @@ static enum sensor_status check_status(const struct as5600_feedback_config *conf
 	return SENSOR_OK;
 }
 
+/** Write the filter bits of CONF_H (other bits, e.g. watchdog, kept). */
+static int write_conf(const struct as5600_feedback_config *config,
+		      uint8_t bits)
+{
+	uint8_t conf;
+	int ret;
+
+	ret = i2c_reg_read_byte_dt(&config->i2c, AS5600_REG_CONF_H, &conf);
+	if (ret == 0) {
+		conf &= ~(AS5600_CONF_H_SF_MASK | AS5600_CONF_H_FTH_MASK);
+		conf |= bits;
+		ret = i2c_reg_write_byte_dt(&config->i2c, AS5600_REG_CONF_H,
+					    conf);
+	}
+
+	return ret;
+}
+
 static void as5600_feedback_thread(void *p1, void *p2, void *p3)
 {
 	const struct device *dev = p1;
@@ -164,11 +186,27 @@ static void as5600_feedback_thread(void *p1, void *p2, void *p3)
 	ARG_UNUSED(p2);
 	ARG_UNUSED(p3);
 
-	k_timer_start(&data->timer, K_USEC(config->period_us),
-		      K_USEC(config->period_us));
+	uint32_t period_us = data->period_us;
+
+	k_timer_start(&data->timer, K_USEC(period_us), K_USEC(period_us));
 
 	for (;;) {
 		(void)k_timer_status_sync(&data->timer);
+
+		if (data->period_us != period_us) {
+			period_us = data->period_us;
+			k_timer_start(&data->timer, K_USEC(period_us),
+				      K_USEC(period_us));
+		}
+
+		if (data->conf_pending) {
+			data->conf_pending = false;
+			if (write_conf(config, data->conf) < 0) {
+				LOG_ERR("Could not configure AS5600 filters");
+			}
+			/* register write moves the address pointer */
+			pointed = false;
+		}
 
 		if ((n++ % STATUS_PERIOD) == 0U) {
 			/* status read moves the address pointer */
@@ -218,16 +256,14 @@ static float as5600_feedback_get_eangle(const struct device *dev)
 
 static float as5600_feedback_get_speed(const struct device *dev)
 {
-	const struct as5600_feedback_config *config = dev->config;
 	struct as5600_feedback_data *data = dev->data;
 
-	return enc_track_speed(&data->track, &config->track);
+	return enc_track_speed(&data->track, &data->cfg);
 }
 
 static void as5600_feedback_update(const struct device *dev,
 				   const struct feedback_input *in)
 {
-	const struct as5600_feedback_config *config = dev->config;
 	struct as5600_feedback_data *data = dev->data;
 	const struct sample *s;
 	uint32_t now;
@@ -249,16 +285,103 @@ static void as5600_feedback_update(const struct device *dev,
 		data->meas_angle = meas * 360.0f;
 	}
 
-	enc_track_step(&data->track, &config->track, T_REG, has_meas, meas,
-		       age);
+	enc_track_step(&data->track, &data->cfg, T_REG, has_meas, meas, age);
 }
 
-static void as5600_feedback_reset(const struct device *dev)
+static void pll_set(struct as5600_feedback_data *data, float wn)
+{
+	/* PLL corrections happen at the sensor rate */
+	float t_sample = (float)data->period_us * 1e-6f;
+
+	data->pll_wn = wn;
+	data->cfg.alpha = 2.0f * PLL_ZETA * wn * t_sample;
+	data->cfg.beta = wn * wn * t_sample;
+}
+
+/* CONF.SF encoding: 16x -> 0, 8x -> 1, 4x -> 2, 2x -> 3 */
+static uint8_t sf_bits(uint32_t sf)
+{
+	return (sf <= 2U) ? 3U : (sf <= 4U) ? 2U : (sf <= 8U) ? 1U : 0U;
+}
+
+static int as5600_feedback_reset(const struct device *dev)
 {
 	struct as5600_feedback_data *data = dev->data;
+	uint32_t pp = (uint32_t)spinner_cfg.motor.pole_pairs;
+	uint8_t conf;
+
+	if (pp == 0U) {
+		LOG_ERR("AS5600 feedback needs motor/pole_pairs");
+		return -EINVAL;
+	}
+
+	/* the sensor is absolute: alignment kept unless the motor changed */
+	if (pp != data->cfg.pole_pairs) {
+		data->track.calibrated = false;
+	}
+
+	conf = sf_bits((uint32_t)spinner_cfg.fb.as_sf) |
+	       (uint8_t)((uint32_t)spinner_cfg.fb.as_fth
+			 << AS5600_CONF_H_FTH_POS);
+	if (conf != data->conf) {
+		data->conf = conf;
+		data->conf_pending = true;
+	}
+	data->period_us = 1000000U / (uint32_t)spinner_cfg.fb.as_rate;
+
+	data->cfg.pole_pairs = pp;
+	data->cfg.latency = spinner_cfg.fb.latency_us * 1e-6f;
+	data->cfg.align_step = spinner_cfg.fb.align_ms * 0.5e-3f;
+	data->cfg.settle = SETTLE_SAMPLES;
+	pll_set(data, spinner_cfg.fb.pll_bw);
 
 	enc_track_reset(&data->track);
 	data->seq = data->slot[data->active].seq;
+
+	return 0;
+}
+
+static int as5600_feedback_get_param(const struct device *dev,
+				     enum feedback_param param, float *val)
+{
+	struct as5600_feedback_data *data = dev->data;
+
+	switch (param) {
+	case FEEDBACK_PARAM_PLL_BW:
+		*val = data->pll_wn;
+		return 0;
+	case FEEDBACK_PARAM_LATENCY_US:
+		*val = data->cfg.latency * 1e6f;
+		return 0;
+	default:
+		return -ENOTSUP;
+	}
+}
+
+static int as5600_feedback_set_param(const struct device *dev,
+				     enum feedback_param param, float val)
+{
+	struct as5600_feedback_data *data = dev->data;
+
+	switch (param) {
+	case FEEDBACK_PARAM_PLL_BW:
+		/* keep it well below the sensor rate */
+		if (!(val >= 10.0f) ||
+		    (val > 2.0f * 3.14159265f * 1e6f / (float)data->period_us /
+				   10.0f)) {
+			return -EINVAL;
+		}
+		pll_set(data, val);
+		return 0;
+	case FEEDBACK_PARAM_LATENCY_US:
+		if (!(val >= 0.0f) || (val > 20000.0f)) {
+			return -EINVAL;
+		}
+		data->cfg.latency = val * 1e-6f;
+		return 0;
+	default:
+		return -ENOTSUP;
+	}
 }
 
 static const char *as5600_feedback_get_state_name(const struct device *dev)
@@ -304,13 +427,14 @@ static float as5600_feedback_get_measured_angle(const struct device *dev)
 
 static bool as5600_feedback_is_valid(const struct device *dev)
 {
-	const struct as5600_feedback_config *config = dev->config;
 	struct as5600_feedback_data *data = dev->data;
 
-	return enc_track_valid(&data->track, &config->track);
+	return enc_track_valid(&data->track, &data->cfg);
 }
 
 static const struct feedback_driver_api as5600_feedback_driver_api = {
+	.get_param = as5600_feedback_get_param,
+	.set_param = as5600_feedback_set_param,
 	.get_eangle = as5600_feedback_get_eangle,
 	.get_speed = as5600_feedback_get_speed,
 	.update = as5600_feedback_update,
@@ -328,9 +452,6 @@ static int as5600_feedback_init(const struct device *dev)
 {
 	const struct as5600_feedback_config *config = dev->config;
 	struct as5600_feedback_data *data = dev->data;
-	uint8_t conf;
-	int ret;
-
 	data->status = SENSOR_NO_DATA;
 	enc_track_reset(&data->track);
 
@@ -339,19 +460,11 @@ static int as5600_feedback_init(const struct device *dev)
 		return -ENODEV;
 	}
 
-	/* filters (other CONF_H bits, e.g. watchdog, kept) */
-	ret = i2c_reg_read_byte_dt(&config->i2c, AS5600_REG_CONF_H, &conf);
-	if (ret == 0) {
-		conf &= ~(AS5600_CONF_H_SF_MASK | AS5600_CONF_H_FTH_MASK);
-		conf |= config->sf |
-			(uint8_t)(config->fth << AS5600_CONF_H_FTH_POS);
-		ret = i2c_reg_write_byte_dt(&config->i2c, AS5600_REG_CONF_H,
-					    conf);
-	}
-	if (ret < 0) {
-		/* keep going: the thread reports the bus state */
-		LOG_ERR("Could not configure AS5600 filters (%d)", ret);
-	}
+	/* filters: written by the thread, from the configuration at start */
+	data->period_us = 1000U;
+	pll_set(data, 300.0f);
+	data->conf = sf_bits((uint32_t)spinner_cfg.fb.as_sf);
+	data->conf_pending = true;
 
 	k_timer_init(&data->timer, NULL, NULL);
 	(void)k_thread_create(&data->thread, config->stack, config->stack_size,
@@ -363,28 +476,12 @@ static int as5600_feedback_init(const struct device *dev)
 	return 0;
 }
 
-/* CONF.SF encoding: 16x -> 0, 8x -> 1, 4x -> 2, 2x -> 3 */
-#define SF_BITS(n)                                                             \
-	((DT_INST_PROP(n, slow_filter) == 2)   ? 3U                            \
-	 : (DT_INST_PROP(n, slow_filter) == 4) ? 2U                            \
-	 : (DT_INST_PROP(n, slow_filter) == 8) ? 1U                            \
-					       : 0U)
-
-#define PLL_WN(n) ((float)DT_INST_PROP(n, pll_bandwidth))
-#define T_SAMPLE(n) (1.0f / (float)DT_INST_PROP(n, sample_rate_hz))
-#define MOTOR(n) DT_INST_PHANDLE(n, motor)
-
 #define AS5600_FEEDBACK_DEFINE(n)                                              \
 	BUILD_ASSERT(DT_NODE_HAS_COMPAT(DT_INST_PHANDLE(n, sensor),            \
 					ams_as5600),                           \
 		     "sensor must be an ams,as5600 node");                     \
 	BUILD_ASSERT(!IS_ENABLED(CONFIG_AMS_AS5600),                           \
 		     "Zephyr AS5600 sensor driver would share the device");    \
-	BUILD_ASSERT(DT_INST_PROP(n, fast_filter_threshold) <= 7,              \
-		     "fast-filter-threshold must be 0..7");                    \
-	BUILD_ASSERT(DT_INST_PROP(n, sample_rate_hz) > 0 &&                    \
-		     DT_INST_PROP(n, sample_rate_hz) <= 10000,                 \
-		     "sample-rate-hz must be 1..10000");                       \
                                                                                \
 	K_THREAD_STACK_DEFINE(as5600_feedback_stack_##n,                       \
 			      CONFIG_SPINNER_FEEDBACK_AS5600_THREAD_STACK_SIZE); \
@@ -392,17 +489,6 @@ static int as5600_feedback_init(const struct device *dev)
 	static const struct as5600_feedback_config                             \
 		as5600_feedback_config_##n = {                                 \
 		.i2c = I2C_DT_SPEC_GET(DT_INST_PHANDLE(n, sensor)),            \
-		.period_us = 1000000U / DT_INST_PROP(n, sample_rate_hz),       \
-		.sf = SF_BITS(n),                                              \
-		.fth = DT_INST_PROP(n, fast_filter_threshold),                 \
-		.track = {                                                     \
-			.alpha = 2.0f * PLL_ZETA * PLL_WN(n) * T_SAMPLE(n),    \
-			.beta = PLL_WN(n) * PLL_WN(n) * T_SAMPLE(n),           \
-			.latency = DT_INST_PROP(n, latency_us) * 1e-6f,        \
-			.pole_pairs = DT_PROP(MOTOR(n), pole_pairs),           \
-			.align_step = DT_INST_PROP(n, align_ms) * 0.5e-3f,     \
-			.settle = SETTLE_SAMPLES,                              \
-		},                                                             \
 		.stack = as5600_feedback_stack_##n,                            \
 		.stack_size = K_THREAD_STACK_SIZEOF(as5600_feedback_stack_##n), \
 	};                                                                     \

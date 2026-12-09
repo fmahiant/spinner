@@ -62,6 +62,27 @@ Once you have built the application you can flash it by running:
 west flash
 ```
 
+### Motor configuration
+
+The build only describes the board: power stage, current sampling and the
+feedback inputs it provides (Halls, A/B encoder, analog or I2C angle sensor,
+sensorless). The motor itself (pole pairs, resistance, inductance, flux
+linkage), the feedback in use and its settings, and the control loop tuning
+are stored in flash (Zephyr settings, ZMS backend) and edited from the shell
+(`shell.conf`):
+
+```
+config set motor/pole_pairs 7
+config set fb/type halls
+config save
+```
+
+See [motors/README.md](motors/README.md) for the keys and the steps to set up
+a motor, with a wiring and configuration guide (NUCLEO-G431RB) per feedback:
+[3 Hall sensors](motors/halls.md), [A/B encoder](motors/encoder.md),
+[sensorless GBM2804H-100T](motors/gbm2804h_100t.md) and
+[analog sensor C2208-100T](motors/c2208_100t.md).
+
 ### B-G431B-ESC1
 
 The `b_g431b_esc1` board definition provides basic Zephyr support for the
